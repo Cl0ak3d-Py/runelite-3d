@@ -1,0 +1,33 @@
+plugins {
+    id 'java'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_11
+    targetCompatibility = JavaVersion.VERSION_11
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://' + 'repo.' + 'runelite.net' }
+}
+
+def runeLiteVersion = 'latest.release'
+
+dependencies {
+    compileOnly "net.runelite:client:$runeLiteVersion"
+    compileOnly 'org.projectlombok:lombok:1.18.30'
+    annotationProcessor 'org.projectlombok:lombok:1.18.30'
+
+    testImplementation "net.runelite:client:$runeLiteVersion"
+    testImplementation "net.runelite:jshell:$runeLiteVersion"
+}
+
+tasks.register('run', JavaExec) {
+    classpath = sourceSets.main.output + sourceSets.test.runtimeClasspath
+    mainClass = 'com.example.RunPlugin'
+    jvmArgs = ['-ea']
+}
+tasks.named('test') {
+	failOnNoDiscoveredTests = false
+}
