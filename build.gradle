@@ -25,7 +25,7 @@ dependencies {
 
 tasks.register('run', JavaExec) {
     classpath = sourceSets.main.output + sourceSets.test.runtimeClasspath
-    mainClass = 'com.example.RunPlugin'
+    mainClass = 'com.meatparker.terrainnpcmarkers.RunPlugin'
     jvmArgs = ['-ea']
 }
 tasks.named('test') {

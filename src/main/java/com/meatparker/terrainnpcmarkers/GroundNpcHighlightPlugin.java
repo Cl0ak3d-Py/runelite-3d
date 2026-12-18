@@ -24,6 +24,7 @@ import net.runelite.api.Perspective;
 import net.runelite.api.RuneLiteObject;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
+import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.MenuEntryAdded;
@@ -43,7 +44,7 @@ import net.runelite.client.util.WildcardMatcher;
 @PluginDescriptor(
 	name = "Terrain NPC Markers",
 	description = "Renders True Tile and Drop / Loot Tile highlights on the 3D ground layer underneath NPCs",
-	tags = {"highlight", "npcs", "true tile", "loot tile", "ground", "3d"}
+	tags = {"highlight", "npcs", "true tile", "loot tile", "ground", "terrain", "markers", "3d"}
 )
 @Slf4j
 public class GroundNpcHighlightPlugin extends Plugin
@@ -55,6 +56,18 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private static final String UNTAG = "Un-tag";
 	private static final String TAG_ALL = "Tag-All";
 	private static final String UNTAG_ALL = "Un-tag-All";
+
+	private static class CachedMarker
+	{
+		final RuneLiteObject obj;
+		WorldPoint lastWorldPoint;
+		int lastSize = -1;
+
+		CachedMarker(RuneLiteObject obj)
+		{
+			this.obj = obj;
+		}
+	}
 
 	@Inject
 	private Client client;
@@ -72,7 +85,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private NpcUtil npcUtil;
 
 	private final Set<Integer> npcTags = new HashSet<>();
-	private final Map<NPC, RuneLiteObject> activeMarkers = new HashMap<>();
+	private final Map<NPC, CachedMarker> activeMarkers = new HashMap<>();
 	private List<String> highlights = new ArrayList<>();
 
 	@Provides
@@ -163,25 +176,41 @@ public class GroundNpcHighlightPlugin extends Plugin
 		int outlineWidth = config.outlineWidth();
 		int heightOffset = config.heightOffset();
 
-		for (Map.Entry<NPC, RuneLiteObject> entry : activeMarkers.entrySet())
+		for (Map.Entry<NPC, CachedMarker> entry : activeMarkers.entrySet())
 		{
 			NPC npc = entry.getKey();
-			RuneLiteObject obj = entry.getValue();
+			CachedMarker cached = entry.getValue();
+			RuneLiteObject obj = cached.obj;
 
 			if (npc == null || npcUtil.isDying(npc) || (!showTrueTile && !showLootTile))
 			{
 				obj.setActive(false);
+				cached.lastWorldPoint = null;
 				continue;
 			}
 
-			LocalPoint swLp = LocalPoint.fromWorld(client, npc.getWorldLocation());
-			if (swLp == null)
+			WorldPoint wp = npc.getWorldLocation();
+			if (wp == null)
 			{
 				obj.setActive(false);
+				cached.lastWorldPoint = null;
 				continue;
 			}
 
 			int size = getNpcSize(npc);
+			if (wp.equals(cached.lastWorldPoint) && size == cached.lastSize && obj.isActive())
+			{
+				continue;
+			}
+
+			LocalPoint swLp = LocalPoint.fromWorld(client, wp);
+			if (swLp == null)
+			{
+				obj.setActive(false);
+				cached.lastWorldPoint = null;
+				continue;
+			}
+
 			LocalPoint centerLp = swLp;
 			if (size > 1)
 			{
@@ -206,6 +235,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 			if (terrainModel == null)
 			{
 				obj.setActive(false);
+				cached.lastWorldPoint = null;
 				continue;
 			}
 
@@ -213,6 +243,9 @@ public class GroundNpcHighlightPlugin extends Plugin
 			obj.setLocation(centerLp, plane);
 			obj.setZ(Perspective.getTileHeight(client, centerLp, plane));
 			obj.setActive(true);
+
+			cached.lastWorldPoint = wp;
+			cached.lastSize = size;
 		}
 	}
 	@Subscribe
@@ -357,26 +390,31 @@ public class GroundNpcHighlightPlugin extends Plugin
 
 	private void ensureMarker(NPC npc)
 	{
-		activeMarkers.computeIfAbsent(npc, k -> client.createRuneLiteObject());
+		activeMarkers.computeIfAbsent(npc, k -> {
+			RuneLiteObject obj = client.createRuneLiteObject();
+			obj.setDrawFrontTilesFirst(true);
+			return new CachedMarker(obj);
+		});
 	}
 
 	private void removeMarker(NPC npc)
 	{
-		RuneLiteObject obj = activeMarkers.remove(npc);
-		if (obj != null)
+		CachedMarker cached = activeMarkers.remove(npc);
+		if (cached != null)
 		{
-			obj.setActive(false);
+			cached.obj.setActive(false);
 		}
 	}
 
 	private void clearAllMarkers()
 	{
-		for (RuneLiteObject obj : activeMarkers.values())
+		for (CachedMarker cached : activeMarkers.values())
 		{
-			obj.setActive(false);
+			cached.obj.setActive(false);
 		}
 		activeMarkers.clear();
 	}
+
 	private Model buildCombinedTerrainModel(
 		LocalPoint centerLp,
 		int plane,
