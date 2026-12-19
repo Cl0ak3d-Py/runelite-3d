@@ -88,6 +88,13 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private final Map<NPC, CachedMarker> activeMarkers = new HashMap<>();
 	private List<String> highlights = new ArrayList<>();
 
+	private RuneLiteObject aggroRingObject;
+	private Set<WorldPoint> lastAggroTiles = Collections.emptySet();
+	private int lastAggroRadius = -1;
+	private int lastAggroWidth = -1;
+	private Color lastAggroColor = null;
+	private int lastAggroHeightOffset = -1;
+
 	@Provides
 	GroundNpcHighlightConfig provideConfig(ConfigManager configManager)
 	{
@@ -105,6 +112,11 @@ public class GroundNpcHighlightPlugin extends Plugin
 	{
 		clientThread.invokeLater(() -> {
 			clearAllMarkers();
+			if (aggroRingObject != null)
+			{
+				aggroRingObject.setActive(false);
+				aggroRingObject = null;
+			}
 			npcTags.clear();
 		});
 	}
@@ -157,18 +169,25 @@ public class GroundNpcHighlightPlugin extends Plugin
 			ensureMarker(npc);
 		}
 	}
-
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
 		if (client.getGameState() != GameState.LOGGED_IN || activeMarkers.isEmpty())
 		{
+			if (aggroRingObject != null)
+			{
+				aggroRingObject.setActive(false);
+			}
 			return;
 		}
 
 		int plane = client.getPlane();
 		boolean showTrueTile = config.highlightTrueTile();
 		boolean showLootTile = config.highlightLootTile();
+		boolean showAggroRing = config.showAggroRing();
+		int aggroRadius = showAggroRing ? config.aggroRadius() : 0;
+		Color aggroColor = config.aggroRingColor();
+		int aggroWidth = config.aggroRingWidth();
 		Color trueFill = config.trueTileFillColor();
 		Color trueOutline = config.trueTileOutlineColor();
 		Color lootFill = config.lootTileFillColor();
@@ -176,13 +195,17 @@ public class GroundNpcHighlightPlugin extends Plugin
 		int outlineWidth = config.outlineWidth();
 		int heightOffset = config.heightOffset();
 
+		Set<WorldPoint> currentAggroTiles = (aggroRadius > 0 && aggroColor.getAlpha() > 0 && aggroWidth > 0)
+			? new HashSet<>()
+			: Collections.emptySet();
+
 		for (Map.Entry<NPC, CachedMarker> entry : activeMarkers.entrySet())
 		{
 			NPC npc = entry.getKey();
 			CachedMarker cached = entry.getValue();
 			RuneLiteObject obj = cached.obj;
 
-			if (npc == null || npcUtil.isDying(npc) || (!showTrueTile && !showLootTile))
+			if (npc == null || npcUtil.isDying(npc))
 			{
 				obj.setActive(false);
 				cached.lastWorldPoint = null;
@@ -198,6 +221,30 @@ public class GroundNpcHighlightPlugin extends Plugin
 			}
 
 			int size = getNpcSize(npc);
+
+			if (aggroRadius > 0 && wp.getPlane() == plane && aggroColor.getAlpha() > 0 && aggroWidth > 0)
+			{
+				int minX = wp.getX() - aggroRadius;
+				int maxX = wp.getX() + size - 1 + aggroRadius;
+				int minY = wp.getY() - aggroRadius;
+				int maxY = wp.getY() + size - 1 + aggroRadius;
+
+				for (int x = minX; x <= maxX; x++)
+				{
+					for (int y = minY; y <= maxY; y++)
+					{
+						currentAggroTiles.add(new WorldPoint(x, y, plane));
+					}
+				}
+			}
+
+			if (!showTrueTile && !showLootTile)
+			{
+				obj.setActive(false);
+				cached.lastWorldPoint = null;
+				continue;
+			}
+
 			if (wp.equals(cached.lastWorldPoint) && size == cached.lastSize && obj.isActive())
 			{
 				continue;
@@ -247,6 +294,144 @@ public class GroundNpcHighlightPlugin extends Plugin
 			cached.lastWorldPoint = wp;
 			cached.lastSize = size;
 		}
+
+		updateMergedAggroRing(currentAggroTiles, plane, aggroRadius, aggroColor, aggroWidth, heightOffset);
+	}
+
+	private void updateMergedAggroRing(
+		Set<WorldPoint> aggroTiles,
+		int plane,
+		int aggroRadius,
+		Color aggroColor,
+		int aggroWidth,
+		int heightOffset)
+	{
+		if (aggroTiles.isEmpty())
+		{
+			if (aggroRingObject != null)
+			{
+				aggroRingObject.setActive(false);
+			}
+			lastAggroTiles = Collections.emptySet();
+			return;
+		}
+
+		if (aggroRingObject != null
+			&& aggroRingObject.isActive()
+			&& aggroTiles.equals(lastAggroTiles)
+			&& aggroRadius == lastAggroRadius
+			&& aggroWidth == lastAggroWidth
+			&& lastAggroHeightOffset == heightOffset
+			&& aggroColor.equals(lastAggroColor))
+		{
+			return;
+		}
+
+				LocalPoint anchorLp = null;
+		for (WorldPoint wp : aggroTiles)
+		{
+			LocalPoint lp = LocalPoint.fromWorld(client, wp);
+			if (lp != null && lp.isInScene())
+			{
+				anchorLp = lp;
+				break;
+			}
+		}
+
+		if (anchorLp == null)
+		{
+			if (aggroRingObject != null)
+			{
+				aggroRingObject.setActive(false);
+			}
+			return;
+		}
+
+		int baseCenterH = Perspective.getTileHeight(client, anchorLp, plane);
+		int halfTile = Perspective.LOCAL_TILE_SIZE / 2;
+		int yOffset = -heightOffset;
+		List<ModelData> parts = new ArrayList<>();
+
+		for (WorldPoint wp : aggroTiles)
+		{
+			boolean drawSouth = !aggroTiles.contains(wp.dy(-1));
+			boolean drawEast = !aggroTiles.contains(wp.dx(1));
+			boolean drawNorth = !aggroTiles.contains(wp.dy(1));
+			boolean drawWest = !aggroTiles.contains(wp.dx(-1));
+
+			if (!drawSouth && !drawEast && !drawNorth && !drawWest)
+			{
+				continue;
+			}
+
+			LocalPoint tileLp = LocalPoint.fromWorld(client, wp);
+			if (tileLp == null || !tileLp.isInScene())
+			{
+				continue;
+			}
+
+			int cx = tileLp.getX() - anchorLp.getX();
+			int cz = tileLp.getY() - anchorLp.getY();
+
+			int hC = (Perspective.getTileHeight(client, tileLp, plane) - baseCenterH) + yOffset;
+			int hSW = getRelHeight(tileLp, -halfTile, -halfTile, plane, baseCenterH, yOffset);
+			int hSE = getRelHeight(tileLp, halfTile, -halfTile, plane, baseCenterH, yOffset);
+			int hNE = getRelHeight(tileLp, halfTile, halfTile, plane, baseCenterH, yOffset);
+			int hNW = getRelHeight(tileLp, -halfTile, halfTile, plane, baseCenterH, yOffset);
+
+			int bS = drawSouth ? aggroWidth : 0;
+			int bE = drawEast ? aggroWidth : 0;
+			int bN = drawNorth ? aggroWidth : 0;
+			int bW = drawWest ? aggroWidth : 0;
+
+			int x0 = cx - halfTile, x1 = cx + halfTile;
+			int z0 = cz - halfTile, z1 = cz + halfTile;
+			int ix0 = x0 + bW, ix1 = x1 - bE;
+			int iz0 = z0 + bS, iz1 = z1 - bN;
+
+			int ihSW = interpHeight(hC, hSW, bW, bS, halfTile);
+			int ihSE = interpHeight(hC, hSE, bE, bS, halfTile);
+			int ihNE = interpHeight(hC, hNE, bE, bN, halfTile);
+			int ihNW = interpHeight(hC, hNW, bW, bN, halfTile);
+
+			if (bS > 0) parts.add(makeQuad(x0, hSW, z0, x1, hSE, z0, ix1, ihSE, iz0, ix0, ihSW, iz0, aggroColor));
+			if (bE > 0) parts.add(makeQuad(x1, hSE, z0, x1, hNE, z1, ix1, ihNE, iz1, ix1, ihSE, iz0, aggroColor));
+			if (bN > 0) parts.add(makeQuad(x1, hNE, z1, x0, hNW, z1, ix0, ihNW, iz1, ix1, ihNE, iz1, aggroColor));
+			if (bW > 0) parts.add(makeQuad(x0, hNW, z1, x0, hSW, z0, ix0, ihSW, iz0, ix0, ihNW, iz1, aggroColor));
+		}
+
+		if (parts.isEmpty())
+		{
+			if (aggroRingObject != null)
+			{
+				aggroRingObject.setActive(false);
+			}
+			return;
+		}
+
+		ModelData merged = client.mergeModels(parts.toArray(new ModelData[0]));
+		Model model = merged != null ? merged.light() : null;
+		if (model == null)
+		{
+			return;
+		}
+
+		if (aggroRingObject == null)
+		{
+			aggroRingObject = client.createRuneLiteObject();
+			aggroRingObject.setDrawFrontTilesFirst(true);
+		}
+
+		aggroRingObject.setModel(model);
+		aggroRingObject.setLocation(anchorLp, plane);
+		aggroRingObject.setZ(baseCenterH);
+		aggroRingObject.setActive(true);
+
+		lastAggroTiles = aggroTiles;
+		lastAggroRadius = aggroRadius;
+		lastAggroWidth = aggroWidth;
+		lastAggroColor = aggroColor;
+		lastAggroHeightOffset = heightOffset;
 	}
 	@Subscribe
 	public void onMenuEntryAdded(MenuEntryAdded event)
@@ -406,13 +591,20 @@ public class GroundNpcHighlightPlugin extends Plugin
 		}
 	}
 
-	private void clearAllMarkers()
+		private void clearAllMarkers()
 	{
 		for (CachedMarker cached : activeMarkers.values())
 		{
 			cached.obj.setActive(false);
 		}
 		activeMarkers.clear();
+
+		if (aggroRingObject != null)
+		{
+			aggroRingObject.setActive(false);
+			aggroRingObject = null;
+		}
+		lastAggroTiles = Collections.emptySet();
 	}
 
 	private Model buildCombinedTerrainModel(
