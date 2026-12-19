@@ -11,6 +11,17 @@ import net.runelite.client.config.Range;
 @ConfigGroup("groundnpchighlight")
 public interface GroundNpcHighlightConfig extends Config
 {
+	@ConfigItem(
+		keyName = "autoTagCombat",
+		name = "Auto-Tag Combat",
+		description = "Temporarily highlight attackable NPCs when you click Attack or when they aggro you (clears on death)",
+		position = 0
+	)
+	default boolean autoTagCombat()
+	{
+		return false;
+	}
+
 	@ConfigSection(
 		name = "True Tile",
 		description = "Settings for the NPC true tile highlight",

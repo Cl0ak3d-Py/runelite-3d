@@ -42,6 +42,11 @@ import net.runelite.client.util.Text;
 import net.runelite.client.util.WildcardMatcher;
 import net.runelite.api.Player;
 import net.runelite.client.game.chatbox.ChatboxPanelManager;
+import java.util.Arrays;
+import net.runelite.api.Actor;
+import net.runelite.api.events.ActorDeath;
+import net.runelite.api.events.InteractingChanged;
+import net.runelite.api.events.MenuOptionClicked;
 
 @PluginDescriptor(
 	name = "Terrain NPC Markers",
@@ -93,10 +98,10 @@ public class GroundNpcHighlightPlugin extends Plugin
 
 	private static final String SET_RANGE = "Set Range";
 	private final Set<Integer> npcTags = new HashSet<>();
+	private final Set<Integer> autoTaggedNpcs = new HashSet<>();
 	private final Map<NPC, CachedMarker> activeMarkers = new HashMap<>();
 	private List<String> highlights = new ArrayList<>();
 	private final Map<String, Integer> npcRangeMap = new HashMap<>();
-
 	private final List<RuneLiteObject> aggroRingObjects = new ArrayList<>();
 	private Set<WorldPoint> lastAggroTiles = Collections.emptySet();
 	private int lastAggroRadius = -1;
@@ -116,7 +121,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 		clientThread.invokeLater(this::rebuild);
 	}
 
-		@Override
+	@Override
 	protected void shutDown()
 	{
 		clientThread.invokeLater(() -> {
@@ -157,22 +162,120 @@ public class GroundNpcHighlightPlugin extends Plugin
 		}
 	}
 
-	@Subscribe
+		@Subscribe
 	public void onNpcDespawned(NpcDespawned event)
 	{
-		removeMarker(event.getNpc());
+		NPC npc = event.getNpc();
+		if (npc != null)
+		{
+			autoTaggedNpcs.remove(npc.getIndex());
+		}
+		removeMarker(npc);
 	}
 
 	@Subscribe
 	public void onNpcChanged(NpcChanged event)
 	{
 		NPC npc = event.getNpc();
+		if (npc != null)
+		{
+			autoTaggedNpcs.remove(npc.getIndex());
+		}
 		removeMarker(npc);
 		if (shouldHighlight(npc))
 		{
 			ensureMarker(npc);
 		}
 	}
+	@Subscribe
+	public void onMenuOptionClicked(MenuOptionClicked event)
+	{
+		if (!config.autoTagCombat())
+		{
+			return;
+		}
+
+		NPC npc = event.getMenuEntry().getNpc();
+		if (npc == null || !isAttackableNpc(npc))
+		{
+			return;
+		}
+
+		String option = Text.removeTags(event.getMenuOption());
+		if ("Attack".equalsIgnoreCase(option))
+		{
+			autoTaggedNpcs.add(npc.getIndex());
+			ensureMarker(npc);
+		}
+	}
+
+	@Subscribe
+	public void onInteractingChanged(InteractingChanged event)
+	{
+		if (!config.autoTagCombat())
+		{
+			return;
+		}
+
+		Player local = client.getLocalPlayer();
+		if (local == null)
+		{
+			return;
+		}
+
+		Actor source = event.getSource();
+		Actor target = event.getTarget();
+
+		if (source instanceof NPC && target == local)
+		{
+			NPC npc = (NPC) source;
+			if (isAttackableNpc(npc))
+			{
+				autoTaggedNpcs.add(npc.getIndex());
+				ensureMarker(npc);
+			}
+		}
+		else if (source == local && target instanceof NPC)
+		{
+			NPC npc = (NPC) target;
+			if (isAttackableNpc(npc))
+			{
+				autoTaggedNpcs.add(npc.getIndex());
+				ensureMarker(npc);
+			}
+		}
+	}
+
+	@Subscribe
+	public void onActorDeath(ActorDeath event)
+	{
+		Actor actor = event.getActor();
+		if (actor instanceof NPC)
+		{
+			NPC npc = (NPC) actor;
+			autoTaggedNpcs.remove(npc.getIndex());
+			if (!npcTags.contains(npc.getIndex()) && !highlightMatchesNPCName(npc.getName()))
+			{
+				removeMarker(npc);
+			}
+		}
+	}
+
+	private boolean isAttackableNpc(NPC npc)
+	{
+		if (npc == null || npcUtil.isDying(npc))
+		{
+			return false;
+		}
+		NPCComposition comp = npc.getTransformedComposition();
+		if (comp == null || comp.getCombatLevel() <= 0 || comp.getActions() == null)
+		{
+			return false;
+		}
+		return Arrays.stream(comp.getActions())
+			.anyMatch(action -> action != null && "Attack".equalsIgnoreCase(Text.removeTags(action)));
+	}
+
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
@@ -442,24 +545,6 @@ public class GroundNpcHighlightPlugin extends Plugin
 		lastAggroHeightOffset = heightOffset;
 	}
 
-	private void spawnAggroBatch(List<ModelData> parts, LocalPoint anchorLp, int baseH, int plane)
-	{
-		ModelData merged = client.mergeModels(parts.toArray(new ModelData[0]));
-		Model model = merged != null ? merged.light() : null;
-		if (model == null)
-		{
-			return;
-		}
-
-		RuneLiteObject obj = client.createRuneLiteObject();
-		obj.setDrawFrontTilesFirst(true);
-		obj.setModel(model);
-		obj.setLocation(anchorLp, plane);
-		obj.setZ(baseH);
-		obj.setActive(true);
-		aggroRingObjects.add(obj);
-	}
-
 	@Subscribe
 	public void onMenuEntryAdded(MenuEntryAdded event)
 	{
@@ -681,7 +766,8 @@ public class GroundNpcHighlightPlugin extends Plugin
 		{
 			return false;
 		}
-		return npcTags.contains(npc.getIndex()) || highlightMatchesNPCName(npc.getName());
+		boolean autoMatch = config.autoTagCombat() && autoTaggedNpcs.contains(npc.getIndex());
+		return autoMatch || npcTags.contains(npc.getIndex()) || highlightMatchesNPCName(npc.getName());
 	}
 
 	private boolean highlightMatchesNPCName(String npcName)
@@ -727,6 +813,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 			obj.setActive(false);
 		}
 		aggroRingObjects.clear();
+		autoTaggedNpcs.clear();
 		lastAggroTiles = Collections.emptySet();
 	}
 
