@@ -97,7 +97,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private List<String> highlights = new ArrayList<>();
 	private final Map<String, Integer> npcRangeMap = new HashMap<>();
 
-	private RuneLiteObject aggroRingObject;
+	private final List<RuneLiteObject> aggroRingObjects = new ArrayList<>();
 	private Set<WorldPoint> lastAggroTiles = Collections.emptySet();
 	private int lastAggroRadius = -1;
 	private int lastAggroWidth = -1;
@@ -116,16 +116,11 @@ public class GroundNpcHighlightPlugin extends Plugin
 		clientThread.invokeLater(this::rebuild);
 	}
 
-	@Override
+		@Override
 	protected void shutDown()
 	{
 		clientThread.invokeLater(() -> {
 			clearAllMarkers();
-			if (aggroRingObject != null)
-			{
-				aggroRingObject.setActive(false);
-				aggroRingObject = null;
-			}
 			npcTags.clear();
 		});
 	}
@@ -183,10 +178,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 	{
 		if (client.getGameState() != GameState.LOGGED_IN || activeMarkers.isEmpty())
 		{
-			if (aggroRingObject != null)
-			{
-				aggroRingObject.setActive(false);
-			}
+			hideAggroRingObjects();
 			return;
 		}
 
@@ -324,16 +316,13 @@ public class GroundNpcHighlightPlugin extends Plugin
 	{
 		if (aggroTiles.isEmpty())
 		{
-			if (aggroRingObject != null)
-			{
-				aggroRingObject.setActive(false);
-			}
+			hideAggroRingObjects();
 			lastAggroTiles = Collections.emptySet();
 			return;
 		}
 
-		if (aggroRingObject != null
-			&& aggroRingObject.isActive()
+		if (!aggroRingObjects.isEmpty()
+			&& aggroRingObjects.get(0).isActive()
 			&& aggroTiles.equals(lastAggroTiles)
 			&& aggroRadius == lastAggroRadius
 			&& aggroWidth == lastAggroWidth
@@ -343,30 +332,9 @@ public class GroundNpcHighlightPlugin extends Plugin
 			return;
 		}
 
-				LocalPoint anchorLp = null;
-		for (WorldPoint wp : aggroTiles)
-		{
-			LocalPoint lp = LocalPoint.fromWorld(client, wp);
-			if (lp != null && lp.isInScene())
-			{
-				anchorLp = lp;
-				break;
-			}
-		}
-
-		if (anchorLp == null)
-		{
-			if (aggroRingObject != null)
-			{
-				aggroRingObject.setActive(false);
-			}
-			return;
-		}
-
-		int baseCenterH = Perspective.getTileHeight(client, anchorLp, plane);
 		int halfTile = Perspective.LOCAL_TILE_SIZE / 2;
 		int yOffset = -heightOffset;
-		List<ModelData> parts = new ArrayList<>();
+		int poolIndex = 0;
 
 		for (WorldPoint wp : aggroTiles)
 		{
@@ -386,22 +354,21 @@ public class GroundNpcHighlightPlugin extends Plugin
 				continue;
 			}
 
-			int cx = tileLp.getX() - anchorLp.getX();
-			int cz = tileLp.getY() - anchorLp.getY();
+			int tileH = Perspective.getTileHeight(client, tileLp, plane);
 
-			int hC = (Perspective.getTileHeight(client, tileLp, plane) - baseCenterH) + yOffset;
-			int hSW = getRelHeight(tileLp, -halfTile, -halfTile, plane, baseCenterH, yOffset);
-			int hSE = getRelHeight(tileLp, halfTile, -halfTile, plane, baseCenterH, yOffset);
-			int hNE = getRelHeight(tileLp, halfTile, halfTile, plane, baseCenterH, yOffset);
-			int hNW = getRelHeight(tileLp, -halfTile, halfTile, plane, baseCenterH, yOffset);
+			int hC = yOffset;
+			int hSW = getRelHeight(tileLp, -halfTile, -halfTile, plane, tileH, yOffset);
+			int hSE = getRelHeight(tileLp, halfTile, -halfTile, plane, tileH, yOffset);
+			int hNE = getRelHeight(tileLp, halfTile, halfTile, plane, tileH, yOffset);
+			int hNW = getRelHeight(tileLp, -halfTile, halfTile, plane, tileH, yOffset);
 
 			int bS = drawSouth ? aggroWidth : 0;
 			int bE = drawEast ? aggroWidth : 0;
 			int bN = drawNorth ? aggroWidth : 0;
 			int bW = drawWest ? aggroWidth : 0;
 
-			int x0 = cx - halfTile, x1 = cx + halfTile;
-			int z0 = cz - halfTile, z1 = cz + halfTile;
+			int x0 = -halfTile, x1 = halfTile;
+			int z0 = -halfTile, z1 = halfTile;
 			int ix0 = x0 + bW, ix1 = x1 - bE;
 			int iz0 = z0 + bS, iz1 = z1 - bN;
 
@@ -410,38 +377,63 @@ public class GroundNpcHighlightPlugin extends Plugin
 			int ihNE = interpHeight(hC, hNE, bE, bN, halfTile);
 			int ihNW = interpHeight(hC, hNW, bW, bN, halfTile);
 
-			if (bS > 0) parts.add(makeQuad(x0, hSW, z0, x1, hSE, z0, ix1, ihSE, iz0, ix0, ihSW, iz0, aggroColor));
-			if (bE > 0) parts.add(makeQuad(x1, hSE, z0, x1, hNE, z1, ix1, ihNE, iz1, ix1, ihSE, iz0, aggroColor));
-			if (bN > 0) parts.add(makeQuad(x1, hNE, z1, x0, hNW, z1, ix0, ihNW, iz1, ix1, ihNE, iz1, aggroColor));
-			if (bW > 0) parts.add(makeQuad(x0, hNW, z1, x0, hSW, z0, ix0, ihSW, iz0, ix0, ihNW, iz1, aggroColor));
-		}
-
-		if (parts.isEmpty())
-		{
-			if (aggroRingObject != null)
+			List<ModelData> parts = new ArrayList<>(4);
+			if (bS > 0)
 			{
-				aggroRingObject.setActive(false);
+				ModelData q = makeQuad(x0, hSW, z0, x1, hSE, z0, ix1, ihSE, iz0, ix0, ihSW, iz0, aggroColor);
+				if (q != null) parts.add(q);
 			}
-			return;
+			if (bE > 0)
+			{
+				ModelData q = makeQuad(x1, hSE, z0, x1, hNE, z1, ix1, ihNE, iz1, ix1, ihSE, iz0, aggroColor);
+				if (q != null) parts.add(q);
+			}
+			if (bN > 0)
+			{
+				ModelData q = makeQuad(x1, hNE, z1, x0, hNW, z1, ix0, ihNW, iz1, ix1, ihNE, iz1, aggroColor);
+				if (q != null) parts.add(q);
+			}
+			if (bW > 0)
+			{
+				ModelData q = makeQuad(x0, hNW, z1, x0, hSW, z0, ix0, ihSW, iz0, ix0, ihNW, iz1, aggroColor);
+				if (q != null) parts.add(q);
+			}
+
+			if (parts.isEmpty())
+			{
+				continue;
+			}
+
+			ModelData merged = client.mergeModels(parts.toArray(new ModelData[0]));
+			Model model = merged != null ? merged.light() : null;
+			if (model == null)
+			{
+				continue;
+			}
+
+			RuneLiteObject obj;
+			if (poolIndex < aggroRingObjects.size())
+			{
+				obj = aggroRingObjects.get(poolIndex);
+			}
+			else
+			{
+				obj = client.createRuneLiteObject();
+				obj.setDrawFrontTilesFirst(true);
+				aggroRingObjects.add(obj);
+			}
+			poolIndex++;
+
+			obj.setModel(model);
+			obj.setLocation(tileLp, plane);
+			obj.setZ(tileH);
+			obj.setActive(true);
 		}
 
-		ModelData merged = client.mergeModels(parts.toArray(new ModelData[0]));
-		Model model = merged != null ? merged.light() : null;
-		if (model == null)
+		for (int i = poolIndex; i < aggroRingObjects.size(); i++)
 		{
-			return;
+			aggroRingObjects.get(i).setActive(false);
 		}
-
-		if (aggroRingObject == null)
-		{
-			aggroRingObject = client.createRuneLiteObject();
-			aggroRingObject.setDrawFrontTilesFirst(true);
-		}
-
-		aggroRingObject.setModel(model);
-		aggroRingObject.setLocation(anchorLp, plane);
-		aggroRingObject.setZ(baseCenterH);
-		aggroRingObject.setActive(true);
 
 		lastAggroTiles = aggroTiles;
 		lastAggroRadius = aggroRadius;
@@ -449,6 +441,25 @@ public class GroundNpcHighlightPlugin extends Plugin
 		lastAggroColor = aggroColor;
 		lastAggroHeightOffset = heightOffset;
 	}
+
+	private void spawnAggroBatch(List<ModelData> parts, LocalPoint anchorLp, int baseH, int plane)
+	{
+		ModelData merged = client.mergeModels(parts.toArray(new ModelData[0]));
+		Model model = merged != null ? merged.light() : null;
+		if (model == null)
+		{
+			return;
+		}
+
+		RuneLiteObject obj = client.createRuneLiteObject();
+		obj.setDrawFrontTilesFirst(true);
+		obj.setModel(model);
+		obj.setLocation(anchorLp, plane);
+		obj.setZ(baseH);
+		obj.setActive(true);
+		aggroRingObjects.add(obj);
+	}
+
 	@Subscribe
 	public void onMenuEntryAdded(MenuEntryAdded event)
 	{
@@ -582,28 +593,31 @@ public class GroundNpcHighlightPlugin extends Plugin
 			}
 		}
 
-		chatboxPanelManager.openTextInput("Set range for " + npcName + " (0 to reset):")
+
+		    chatboxPanelManager.openTextInput("Set range for " + npcName + " (0 to reset):")
 			.value(String.valueOf(defaultVal))
-			.onDone(input -> clientThread.invokeLater(() -> {
-				try
-				{
-					int parsed = Integer.parseInt(input.trim());
-					String key = npcName.toLowerCase();
-					if (parsed <= 0)
+			.onDone((String input) -> {
+				clientThread.invokeLater(() -> {
+					try
 					{
-						npcRangeMap.remove(key);
+						int parsed = Integer.parseInt(input.trim());
+						String key = npcName.toLowerCase();
+						if (parsed <= 0)
+						{
+							npcRangeMap.remove(key);
+						}
+						else
+						{
+							npcRangeMap.put(key, Math.min(15, parsed));
+						}
+						saveNpcRanges();
+						lastAggroTiles = Collections.emptySet();
 					}
-					else
+					catch (NumberFormatException ignored)
 					{
-						npcRangeMap.put(key, Math.min(15, parsed));
 					}
-					saveNpcRanges();
-					lastAggroTiles = Collections.emptySet();
-				}
-				catch (NumberFormatException ignored)
-				{
-				}
-			}))
+				});
+			})
 			.build();
 	}
 
@@ -700,7 +714,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 		}
 	}
 
-		private void clearAllMarkers()
+	private void clearAllMarkers()
 	{
 		for (CachedMarker cached : activeMarkers.values())
 		{
@@ -708,12 +722,20 @@ public class GroundNpcHighlightPlugin extends Plugin
 		}
 		activeMarkers.clear();
 
-		if (aggroRingObject != null)
+		for (RuneLiteObject obj : aggroRingObjects)
 		{
-			aggroRingObject.setActive(false);
-			aggroRingObject = null;
+			obj.setActive(false);
 		}
+		aggroRingObjects.clear();
 		lastAggroTiles = Collections.emptySet();
+	}
+
+	private void hideAggroRingObjects()
+	{
+		for (RuneLiteObject obj : aggroRingObjects)
+		{
+			obj.setActive(false);
+		}
 	}
 
 	private Model buildCombinedTerrainModel(
