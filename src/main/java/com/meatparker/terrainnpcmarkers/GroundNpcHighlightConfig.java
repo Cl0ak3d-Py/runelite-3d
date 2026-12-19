@@ -197,4 +197,15 @@ public interface GroundNpcHighlightConfig extends Config
 	{
 		return 5;
 	}
+		@ConfigItem(
+		keyName = "npcRanges",
+		name = "Saved NPC Ranges",
+		description = "Per-NPC custom aggro/attack range overrides",
+		hidden = true
+	)
+	default String npcRanges()
+	{
+		return "";
+	}
+
 }

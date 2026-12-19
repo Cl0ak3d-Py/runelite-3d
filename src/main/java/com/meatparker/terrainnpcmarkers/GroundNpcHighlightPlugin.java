@@ -40,11 +40,13 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.util.Text;
 import net.runelite.client.util.WildcardMatcher;
+import net.runelite.api.Player;
+import net.runelite.client.game.chatbox.ChatboxPanelManager;
 
 @PluginDescriptor(
 	name = "Terrain NPC Markers",
-	description = "Renders True Tile and Drop / Loot Tile highlights on the 3D ground layer underneath NPCs",
-	tags = {"highlight", "npcs", "true tile", "loot tile", "ground", "terrain", "markers", "3d"}
+	description = "Renders True Tile, Drop / Loot Tile, and 3D Aggro Range rings on the terrain underneath NPCs",
+	tags = {"highlight", "npcs", "true tile", "loot tile", "aggro", "range", "radius", "ground", "terrain", "markers", "3d"}
 )
 @Slf4j
 public class GroundNpcHighlightPlugin extends Plugin
@@ -56,6 +58,8 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private static final String UNTAG = "Un-tag";
 	private static final String TAG_ALL = "Tag-All";
 	private static final String UNTAG_ALL = "Un-tag-All";
+	private static final String KEY_NPC_RANGES = "npcRanges";
+
 
 	private static class CachedMarker
 	{
@@ -84,9 +88,14 @@ public class GroundNpcHighlightPlugin extends Plugin
 	@Inject
 	private NpcUtil npcUtil;
 
+	@Inject
+	private ChatboxPanelManager chatboxPanelManager; 
+
+	private static final String SET_RANGE = "Set Range";
 	private final Set<Integer> npcTags = new HashSet<>();
 	private final Map<NPC, CachedMarker> activeMarkers = new HashMap<>();
 	private List<String> highlights = new ArrayList<>();
+	private final Map<String, Integer> npcRangeMap = new HashMap<>();
 
 	private RuneLiteObject aggroRingObject;
 	private Set<WorldPoint> lastAggroTiles = Collections.emptySet();
@@ -220,14 +229,21 @@ public class GroundNpcHighlightPlugin extends Plugin
 				continue;
 			}
 
-			int size = getNpcSize(npc);
+						int size = getNpcSize(npc);
 
-			if (aggroRadius > 0 && wp.getPlane() == plane && aggroColor.getAlpha() > 0 && aggroWidth > 0)
+			int npcRadius = 0;
+			if (showAggroRing && npc.getName() != null)
 			{
-				int minX = wp.getX() - aggroRadius;
-				int maxX = wp.getX() + size - 1 + aggroRadius;
-				int minY = wp.getY() - aggroRadius;
-				int maxY = wp.getY() + size - 1 + aggroRadius;
+				Integer custom = npcRangeMap.get(npc.getName().toLowerCase());
+				npcRadius = (custom != null && custom > 0) ? custom : config.aggroRadius();
+			}
+
+			if (npcRadius > 0 && wp.getPlane() == plane && aggroColor.getAlpha() > 0 && aggroWidth > 0)
+			{
+				int minX = wp.getX() - npcRadius;
+				int maxX = wp.getX() + size - 1 + npcRadius;
+				int minY = wp.getY() - npcRadius;
+				int maxY = wp.getY() + size - 1 + npcRadius;
 
 				for (int x = minX; x <= maxX; x++)
 				{
@@ -476,6 +492,13 @@ public class GroundNpcHighlightPlugin extends Plugin
 				.setType(MenuAction.RUNELITE)
 				.onClick(this::tag);
 		}
+		client.createMenuEntry(idx--)
+			.setOption(SET_RANGE)
+			.setTarget(event.getTarget())
+			.setWorldViewId(menuEntry.getWorldViewId())
+			.setIdentifier(event.getIdentifier())
+			.setType(MenuAction.RUNELITE)
+			.onClick(this::promptSetRange);
 	}
 
 	private void tag(MenuEntry entry)
@@ -522,11 +545,97 @@ public class GroundNpcHighlightPlugin extends Plugin
 		}
 	}
 
+		private void saveNpcRanges()
+	{
+		List<String> entries = new ArrayList<>();
+		for (Map.Entry<String, Integer> e : npcRangeMap.entrySet())
+		{
+			entries.add(e.getKey() + ":" + e.getValue());
+		}
+		configManager.setConfiguration(CONFIG_GROUP, KEY_NPC_RANGES, Text.toCSV(entries));
+	}
+
+		private void promptSetRange(MenuEntry entry)
+	{
+		WorldView wv = client.getWorldView(entry.getWorldViewId());
+		if (wv == null)
+		{
+			return;
+		}
+
+		NPC npc = wv.npcs().byIndex(entry.getIdentifier());
+		if (npc == null || npc.getName() == null)
+		{
+			return;
+		}
+
+		String npcName = npc.getName();
+		int defaultVal = npcRangeMap.getOrDefault(npcName.toLowerCase(), config.aggroRadius());
+
+		Player local = client.getLocalPlayer();
+		if (local != null && npc.getWorldArea() != null && local.getWorldArea() != null)
+		{
+			int currentDist = npc.getWorldArea().distanceTo(local.getWorldArea());
+			if (currentDist >= 1 && currentDist <= 15)
+			{
+				defaultVal = currentDist;
+			}
+		}
+
+		chatboxPanelManager.openTextInput("Set range for " + npcName + " (0 to reset):")
+			.value(String.valueOf(defaultVal))
+			.onDone(input -> clientThread.invokeLater(() -> {
+				try
+				{
+					int parsed = Integer.parseInt(input.trim());
+					String key = npcName.toLowerCase();
+					if (parsed <= 0)
+					{
+						npcRangeMap.remove(key);
+					}
+					else
+					{
+						npcRangeMap.put(key, Math.min(15, parsed));
+					}
+					saveNpcRanges();
+					lastAggroTiles = Collections.emptySet();
+				}
+				catch (NumberFormatException ignored)
+				{
+				}
+			}))
+			.build();
+	}
+
 	private void rebuild()
 	{
 		String csv = configManager.getConfiguration(CONFIG_GROUP, KEY_HIGHLIGHTS);
 		highlights = (csv == null || csv.isEmpty()) ? Collections.emptyList() : Text.fromCSV(csv);
-
+		npcRangeMap.clear();
+		String rangesCsv = configManager.getConfiguration(CONFIG_GROUP, KEY_NPC_RANGES);
+		if (rangesCsv != null && !rangesCsv.isEmpty())
+		{
+			for (String entry : Text.fromCSV(rangesCsv))
+			{
+				int sep = entry.lastIndexOf(':');
+				if (sep > 0)
+				{
+					try
+					{
+						String nameKey = entry.substring(0, sep).toLowerCase();
+						int rangeVal = Integer.parseInt(entry.substring(sep + 1));
+						if (rangeVal > 0)
+						{
+							npcRangeMap.put(nameKey, rangeVal);
+						}
+					}
+					catch (NumberFormatException ignored)
+					{
+					}
+				}
+			}
+		}
+		
 		clearAllMarkers();
 
 		if (client.getGameState() != GameState.LOGGED_IN && client.getGameState() != GameState.LOADING)
