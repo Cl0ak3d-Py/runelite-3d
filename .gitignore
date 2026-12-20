@@ -1,3 +1,6 @@
 ﻿.gradle/
 build/
+bin/
+*.class
 build.log
+TODO.md
