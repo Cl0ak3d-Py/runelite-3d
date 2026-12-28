@@ -24,17 +24,18 @@ Tagging & Inspecting NPCs In-Game
 1. Tagging: Hold Shift and Right-Click any NPC in-game, then select Tag (for that specific NPC instance) or Tag-All (for all NPCs sharing that name).
 2. Editing Markers: Right-Click (without holding Shift) any NPC and select Edit Markers to open the Terrain NPC Markers sidebar panel focused directly on that NPC.
 
-Configuring Global Settings
-
-1. Open the Terrain NPC Markers settings panel in RuneLite's plugin configuration.
-2. Toggle Auto-Tag Combat, True Tile, Drop / Loot Tile, Aggro Ring, and 3D Health Display, and adjust default colors, shapes, and offsets.
-3. Manage reusable Ring Presets from the + Ring menu in the active NPC card in the sidebar.
-
-Customizing NPCs in the Sidebar Panel
+Customizing NPCs & Global Controls in the Sidebar Panel
 
 1. Open the Terrain NPC Markers sidebar tab (via the toolbar icon or by right-clicking an NPC and choosing Edit Markers).
-2. Type an NPC name or ID in the NPC Selection field to live-search curated presets first, followed by bundled combat monsters (showing combat level and IDs). Curated results include their configured radius; selecting a bundled single-ID result creates an exact-ID profile, while a multi-ID result creates a base-name profile. Use Add NPC to create a custom exact-ID, name, or *wildcard* profile, and organize entries under custom section headers (+ Section / - Section).
-3. In the active NPC card, inspect its NxN footprint and live 3D spinning preview, override True Outline / True Fill colors, and click + Ring at the bottom of the card to attach one or more ring presets.
+2. Use the global controls at the top of the sidebar panel to toggle Auto-Tag Combat, True Tile, Drop / Loot Tile, Aggro Ring, and 3D Health Display, and adjust default colors, loot tile shapes, and target filters.
+3. Type an NPC name or ID in the NPC Selection field to live-search curated presets first, followed by bundled combat monsters (showing combat level and IDs). Curated results include their configured radius; selecting a bundled single-ID result creates an exact-ID profile, while a multi-ID result creates a base-name profile. Use Add NPC to create a custom exact-ID, name, or *wildcard* profile, and organize entries under custom section headers (+ Section / - Section).
+4. In the active NPC card, inspect its NxN footprint and live 3D spinning preview, override True Outline / True Fill colors, and click + Ring at the bottom of the card to create, manage, and attach one or more reusable ring presets.
+
+Fine-Tuning Layout & Thickness in the Config Panel
+
+1. Open Terrain NPC Markers in RuneLite's Configuration panel (the wrench icon).
+2. Expand 3D Terrain Rendering to adjust Ring Width, Tile Outline Width, and ground Height Offset.
+3. Expand 3D Health Layout to adjust Placement (In Front or Overhead), Sideways Offset, Forward Padding, Height Offset, Text Size, and Dark Outline.
 
 License
 
