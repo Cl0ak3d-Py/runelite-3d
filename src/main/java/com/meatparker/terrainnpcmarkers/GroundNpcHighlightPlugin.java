@@ -1,16 +1,37 @@
 package com.meatparker.terrainnpcmarkers;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
+import com.google.gson.reflect.TypeToken;
 import com.google.inject.Provides;
+import com.meatparker.terrainnpcmarkers.GroundNpcHighlightConfig.HpDisplayMode;
+import com.meatparker.terrainnpcmarkers.GroundNpcHighlightConfig.LootTileShape;
+import com.meatparker.terrainnpcmarkers.NpcPresets.CatalogEntryState;
+import com.meatparker.terrainnpcmarkers.NpcStyleProfile.AttachedRing;
 import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import javax.inject.Inject;
+import javax.swing.SwingUtilities;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.Actor;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.KeyCode;
@@ -21,13 +42,19 @@ import net.runelite.api.ModelData;
 import net.runelite.api.NPC;
 import net.runelite.api.NPCComposition;
 import net.runelite.api.Perspective;
+import net.runelite.api.Player;
 import net.runelite.api.RuneLiteObject;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.events.ActorDeath;
+import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.InteractingChanged;
 import net.runelite.api.events.MenuEntryAdded;
+import net.runelite.api.events.MenuOpened;
+import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.NpcChanged;
 import net.runelite.api.events.NpcDespawned;
 import net.runelite.api.events.NpcSpawned;
@@ -35,18 +62,16 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.game.NPCManager;
 import net.runelite.client.game.NpcUtil;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.ui.ClientToolbar;
+import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.ui.components.colorpicker.ColorPickerManager;
+import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.Text;
 import net.runelite.client.util.WildcardMatcher;
-import net.runelite.api.Player;
-import net.runelite.client.game.chatbox.ChatboxPanelManager;
-import java.util.Arrays;
-import net.runelite.api.Actor;
-import net.runelite.api.events.ActorDeath;
-import net.runelite.api.events.InteractingChanged;
-import net.runelite.api.events.MenuOptionClicked;
 
 @PluginDescriptor(
 	name = "Terrain NPC Markers",
@@ -58,25 +83,35 @@ public class GroundNpcHighlightPlugin extends Plugin
 {
 	private static final String CONFIG_GROUP = "groundnpchighlight";
 	private static final String KEY_HIGHLIGHTS = "npcToHighlight";
+	private static final String KEY_NPC_RANGES = "npcRanges";
+	private static final String KEY_RING_PRESETS = "ringPresetsJson";
+	private static final String KEY_NPC_PROFILES = "npcProfilesJson";
+	private static final String KEY_NPC_HEADERS = "npcHeadersJson";
+	private static final String KEY_NPC_CATALOG_STATES = "npcCatalogStatesJson";
 
 	private static final String TAG = "Tag";
 	private static final String UNTAG = "Un-tag";
 	private static final String TAG_ALL = "Tag-All";
 	private static final String UNTAG_ALL = "Un-tag-All";
-	private static final String KEY_NPC_RANGES = "npcRanges";
-
+	private static final String EDIT_MARKERS = "Edit Markers";
 
 	private static class CachedMarker
 	{
 		final RuneLiteObject obj;
+		final RuneLiteObject hpObj;
 		WorldPoint lastWorldPoint;
 		int lastSize = -1;
+		int lastStyleHash = 0;
+		String lastHpKey;
 
-		CachedMarker(RuneLiteObject obj)
+		CachedMarker(RuneLiteObject obj, RuneLiteObject hpObj)
 		{
 			this.obj = obj;
+			this.hpObj = hpObj;
 		}
 	}
+	@Inject
+	private NPCManager npcManager;
 
 	@Inject
 	private Client client;
@@ -94,20 +129,40 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private NpcUtil npcUtil;
 
 	@Inject
-	private ChatboxPanelManager chatboxPanelManager; 
+	private ClientToolbar clientToolbar;
 
-	private static final String SET_RANGE = "Set Range";
+	@Inject
+	private ColorPickerManager colorPickerManager;
+
+	@Inject
+	private Gson gson;
+
+	private final HealthText3DBuilder hpTextBuilder = new HealthText3DBuilder();
 	private final Set<Integer> npcTags = new HashSet<>();
 	private final Set<Integer> autoTaggedNpcs = new HashSet<>();
 	private final Map<NPC, CachedMarker> activeMarkers = new HashMap<>();
 	private List<String> highlights = new ArrayList<>();
 	private final Map<String, Integer> npcRangeMap = new HashMap<>();
+
+	@Getter
+	private final List<RingPreset> ringPresets = new ArrayList<>();
+
+	@Getter
+	private final List<NpcStyleProfile> npcProfiles = new ArrayList<>();
+
+	@Getter
+	private final List<String> npcHeaders = new ArrayList<>();
+
+	private final List<CatalogEntryState> catalogEntryStates = new ArrayList<>();
+	private MonsterIndex monsterIndex = MonsterIndex.empty();
+
 	private final List<RuneLiteObject> aggroRingObjects = new ArrayList<>();
-	private Set<WorldPoint> lastAggroTiles = Collections.emptySet();
-	private int lastAggroRadius = -1;
+	private Map<Color, Set<WorldPoint>> lastAggroTilesByColor = Collections.emptyMap();
 	private int lastAggroWidth = -1;
-	private Color lastAggroColor = null;
 	private int lastAggroHeightOffset = -1;
+
+	private TerrainNpcPanel panel;
+	private NavigationButton navButton;
 
 	@Provides
 	GroundNpcHighlightConfig provideConfig(ConfigManager configManager)
@@ -118,15 +173,797 @@ public class GroundNpcHighlightPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
+		loadPresetsAndProfiles();
+		loadMonsterIndex();
+
+		panel = new TerrainNpcPanel(this, colorPickerManager);
+		BufferedImage icon = loadPluginIcon();
+		navButton = NavigationButton.builder()
+			.tooltip("Terrain NPC Markers")
+			.icon(icon)
+			.priority(6)
+			.panel(panel)
+			.build();
+		clientToolbar.addNavigation(navButton);
+
 		clientThread.invokeLater(this::rebuild);
+	}
+
+	private void loadMonsterIndex()
+	{
+		try (InputStream stream = getClass().getResourceAsStream("/monsters.tsv"))
+		{
+			if (stream == null)
+			{
+				throw new IOException("Missing bundled resource: /monsters.tsv");
+			}
+			monsterIndex = MonsterIndex.load(
+				new InputStreamReader(stream, StandardCharsets.UTF_8),
+				message -> log.warn("{}", message));
+			log.info("Loaded {} bundled monster entries", monsterIndex.getEntries().size());
+		}
+		catch (IOException ex)
+		{
+			log.error("Unable to load bundled monster index; curated NPC presets remain available", ex);
+			monsterIndex = MonsterIndex.empty();
+		}
 	}
 
 	@Override
 	protected void shutDown()
 	{
+		if (panel != null)
+		{
+			panel.stopPreviewAnimation();
+		}
+		if (navButton != null)
+		{
+			clientToolbar.removeNavigation(navButton);
+			navButton = null;
+		}
+		panel = null;
+
 		clientThread.invokeLater(() -> {
 			clearAllMarkers();
 			npcTags.clear();
+		});
+	}
+
+	private BufferedImage loadPluginIcon()
+	{
+		try
+		{
+			BufferedImage img = ImageUtil.loadImageResource(getClass(), "/icon.png");
+			if (img != null)
+			{
+				return img;
+			}
+		}
+		catch (Exception ignored)
+		{
+		}
+		BufferedImage fallback = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+		Graphics2D g = fallback.createGraphics();
+		g.setColor(new Color(0, 220, 220));
+		g.drawRect(2, 2, 11, 11);
+		g.setColor(new Color(255, 100, 80));
+		g.drawRect(5, 5, 5, 5);
+		g.dispose();
+		return fallback;
+	}
+	private void loadPresetsAndProfiles()
+	{
+		ringPresets.clear();
+		npcHeaders.clear();
+		catalogEntryStates.clear();
+
+		String headersJson = configManager.getConfiguration(CONFIG_GROUP, KEY_NPC_HEADERS);
+		if (headersJson == null || headersJson.isEmpty())
+		{
+			npcHeaders.addAll(NpcPresets.DEFAULT_CATEGORIES);
+		}
+		else
+		{
+			try
+			{
+				Type headersType = new TypeToken<List<String>>() {}.getType();
+				List<String> loadedHeaders = gson.fromJson(headersJson, headersType);
+				if (loadedHeaders == null)
+				{
+					throw new IllegalStateException("NPC headers JSON did not contain a list");
+				}
+
+				Set<String> seenHeaders = new HashSet<>();
+				for (String header : loadedHeaders)
+				{
+					if (header != null && !header.trim().isEmpty())
+					{
+						String trimmed = header.trim();
+						if (seenHeaders.add(trimmed.toLowerCase(java.util.Locale.ROOT)))
+						{
+							npcHeaders.add(trimmed);
+						}
+					}
+				}
+			}
+			catch (JsonParseException | IllegalStateException e)
+			{
+				log.warn("Failed to parse NPC headers JSON; restoring default headers", e);
+				npcHeaders.clear();
+				npcHeaders.addAll(NpcPresets.DEFAULT_CATEGORIES);
+			}
+		}
+
+		String catalogStatesJson = configManager.getConfiguration(CONFIG_GROUP, KEY_NPC_CATALOG_STATES);
+		if (catalogStatesJson != null && !catalogStatesJson.isEmpty())
+		{
+			try
+			{
+				Type stateListType = new TypeToken<List<CatalogEntryState>>() {}.getType();
+				List<CatalogEntryState> loadedStates = gson.fromJson(catalogStatesJson, stateListType);
+				if (loadedStates != null)
+				{
+					Set<String> seenKeys = new HashSet<>();
+					for (CatalogEntryState state : loadedStates)
+					{
+						if (state != null && state.getKey() != null && seenKeys.add(state.getKey()))
+						{
+							catalogEntryStates.add(state);
+						}
+					}
+				}
+			}
+			catch (JsonParseException e)
+			{
+				log.warn("Failed to parse NPC catalog state JSON", e);
+			}
+		}
+
+		String presetsJson = configManager.getConfiguration(CONFIG_GROUP, KEY_RING_PRESETS);
+		if (presetsJson != null && !presetsJson.isEmpty())
+		{
+			try
+			{
+				Type listType = new TypeToken<List<RingPreset>>() {}.getType();
+				List<RingPreset> loaded = gson.fromJson(presetsJson, listType);
+				if (loaded != null)
+				{
+					for (RingPreset preset : loaded)
+					{
+						if (preset != null)
+						{
+							ringPresets.add(preset);
+						}
+						else
+						{
+							log.warn("Skipping null ring preset from saved JSON");
+						}
+					}
+				}
+			}
+			catch (Exception e)
+			{
+				log.warn("Failed to parse ring presets JSON", e);
+			}
+		}
+
+		if (ringPresets.isEmpty())
+		{
+			ringPresets.add(RingPreset.create("Aggro / Hunt Range", 4, new Color(255, 80, 80, 200)));
+			ringPresets.add(RingPreset.create("Melee Threat", 1, new Color(255, 180, 0, 210)));
+			ringPresets.add(RingPreset.create("Ranged / Mage Attack", 10, new Color(80, 180, 255, 200)));
+		}
+
+		npcProfiles.clear();
+		String profilesJson = configManager.getConfiguration(CONFIG_GROUP, KEY_NPC_PROFILES);
+		if (profilesJson != null && !profilesJson.isEmpty())
+		{
+			try
+			{
+				Type listType = new TypeToken<List<NpcStyleProfile>>() {}.getType();
+				List<NpcStyleProfile> loaded = gson.fromJson(profilesJson, listType);
+				if (loaded != null)
+				{
+					for (NpcStyleProfile profile : loaded)
+					{
+						if (profile == null)
+						{
+							log.warn("Skipping null NPC profile from saved JSON");
+							continue;
+						}
+
+						if (profile.getRings() == null)
+						{
+							profile.setRings(new ArrayList<>());
+						}
+						else
+						{
+							profile.getRings().removeIf(Objects::isNull);
+						}
+						npcProfiles.add(profile);
+					}
+				}
+			}
+			catch (Exception e)
+			{
+				log.warn("Failed to parse NPC profiles JSON", e);
+			}
+		}
+	}
+
+	public void savePresetsAndProfiles()
+	{
+		configManager.setConfiguration(CONFIG_GROUP, KEY_RING_PRESETS, gson.toJson(ringPresets));
+		configManager.setConfiguration(CONFIG_GROUP, KEY_NPC_PROFILES, gson.toJson(npcProfiles));
+		configManager.setConfiguration(CONFIG_GROUP, KEY_NPC_HEADERS, gson.toJson(npcHeaders));
+		configManager.setConfiguration(CONFIG_GROUP, KEY_NPC_CATALOG_STATES, gson.toJson(catalogEntryStates));
+		clientThread.invokeLater(() -> {
+			lastAggroTilesByColor = Collections.emptyMap();
+			for (CachedMarker marker : activeMarkers.values())
+			{
+				marker.lastWorldPoint = null;
+			}
+			rebuild();
+		});
+	}
+
+	public RingPreset findPresetById(String id)
+	{
+		if (id == null)
+		{
+			return null;
+		}
+		for (RingPreset preset : ringPresets)
+		{
+			if (id.equals(preset.getId()))
+			{
+				return preset;
+			}
+		}
+		return null;
+	}
+
+	public void addRingPreset(RingPreset preset)
+	{
+		ringPresets.add(preset);
+		savePresetsAndProfiles();
+	}
+
+	public void deleteRingPreset(String presetId)
+	{
+		ringPresets.removeIf(p -> p.getId().equals(presetId));
+		savePresetsAndProfiles();
+	}
+
+	public NpcStyleProfile addProfileFromCatalog(NpcPresets.CatalogEntry entry)
+	{
+		NpcStyleProfile existing = findProfileForCatalog(entry);
+		if (existing != null)
+		{
+			return existing;
+		}
+
+		NpcStyleProfile profile = entry.getNpcId() != null
+			? NpcStyleProfile.forNpcId(entry.getNpcId(), entry.getDisplayName())
+			: NpcStyleProfile.forName(entry.getNamePattern());
+		profile.setTileSize(entry.getTileSize());
+		profile.setHeader(getCatalogEntryHeader(entry));
+
+		if (entry.getSuggestedRadius() > 0)
+		{
+			profile.getRings().add(AttachedRing.custom(
+				"Attack / Aggro",
+				entry.getSuggestedRadius(),
+				config.aggroRingColor()
+			));
+		}
+
+		npcProfiles.add(0, profile);
+		savePresetsAndProfiles();
+		return profile;
+	}
+
+	public MonsterIndex.SearchResults searchNpcIndex(String query, int tierTwoLimit)
+	{
+		return monsterIndex.search(query, tierTwoLimit, entry -> !isCatalogEntrySuppressed(entry));
+	}
+
+	public NpcStyleProfile getOrCreateProfileForMonster(MonsterIndex.Entry entry, String header)
+	{
+		Integer npcId = entry.getExactNpcId();
+		String namePattern = entry.getNamePatternForRule();
+		NpcStyleProfile existing = findProfileByIdentity(npcId, namePattern);
+		if (existing != null)
+		{
+			if (existing.getTileSize() == null || existing.getTileSize() < 1)
+			{
+				existing.setTileSize(entry.getSize());
+				savePresetsAndProfiles();
+			}
+			return existing;
+		}
+
+		NpcStyleProfile profile = npcId != null
+			? NpcStyleProfile.forNpcId(npcId, entry.getName())
+			: NpcStyleProfile.forName(entry.getBaseName());
+		profile.setTileSize(entry.getSize());
+		profile.setHeader(header);
+		npcProfiles.add(0, profile);
+		savePresetsAndProfiles();
+		return profile;
+	}
+
+	public int getProfileTileSizeFallback(NpcStyleProfile profile)
+	{
+		if (profile.getTileSize() != null && profile.getTileSize() > 0)
+		{
+			return profile.getTileSize();
+		}
+		Integer catalogSize = findCatalogTileSize(profile);
+		if (catalogSize != null)
+		{
+			return catalogSize;
+		}
+		Integer bundledSize = profile.getNpcId() != null
+			? monsterIndex.getTileSizeForId(profile.getNpcId())
+			: monsterIndex.getTileSizeForNamePattern(profile.getNamePattern());
+		return bundledSize != null ? bundledSize : 1;
+	}
+
+	private Integer findCatalogTileSize(NpcStyleProfile profile)
+	{
+		for (NpcPresets.CatalogEntry entry : NpcPresets.CATALOG)
+		{
+			if (entry.getNpcId() != null && entry.getNpcId().equals(profile.getNpcId()))
+			{
+				return entry.getTileSize();
+			}
+			if (entry.getNamePattern() != null && profile.getNamePattern() != null
+				&& entry.getNamePattern().equalsIgnoreCase(profile.getNamePattern()))
+			{
+				return entry.getTileSize();
+			}
+		}
+		return null;
+	}
+
+	public NpcStyleProfile addCustomProfile(String rawInput)
+	{
+		return addCustomProfile(rawInput, null);
+	}
+
+	public NpcStyleProfile addCustomProfile(String rawInput, String header)
+	{
+		String trimmed = rawInput.trim();
+		if (trimmed.isEmpty())
+		{
+			throw new IllegalArgumentException("NPC ID or name must not be empty");
+		}
+
+		Integer npcId = null;
+		String namePattern = null;
+		if (trimmed.regionMatches(true, 0, "id:", 0, 3))
+		{
+			npcId = Integer.parseInt(trimmed.substring(3).trim());
+		}
+		else if (trimmed.matches("\\d+"))
+		{
+			npcId = Integer.parseInt(trimmed);
+		}
+		else
+		{
+			namePattern = trimmed;
+		}
+
+		NpcStyleProfile existing = findProfileByIdentity(npcId, namePattern);
+		if (existing != null)
+		{
+			return existing;
+		}
+
+		NpcPresets.CatalogEntry catalogEntry = findCatalogEntryByIdentity(npcId, namePattern);
+		if (catalogEntry != null && !isCatalogEntrySuppressed(catalogEntry))
+		{
+			return getOrCreateProfileForCatalog(catalogEntry);
+		}
+
+		NpcStyleProfile profile = npcId != null
+			? NpcStyleProfile.forNpcId(npcId, "NPC #" + npcId)
+			: NpcStyleProfile.forName(namePattern);
+		profile.setHeader(header);
+		npcProfiles.add(0, profile);
+		savePresetsAndProfiles();
+		return profile;
+	}
+
+	public NpcStyleProfile findProfileByIdentity(Integer npcId, String namePattern)
+	{
+		String normalizedPattern = NpcPresets.normalizeNamePattern(namePattern);
+		for (NpcStyleProfile profile : npcProfiles)
+		{
+			if (npcId != null && npcId.equals(profile.getNpcId()))
+			{
+				return profile;
+			}
+			if (npcId == null && profile.getNpcId() == null && normalizedPattern != null
+				&& normalizedPattern.equals(NpcPresets.normalizeNamePattern(profile.getNamePattern())))
+			{
+				return profile;
+			}
+		}
+		return null;
+	}
+
+	public void deleteNpcProfile(String profileId)
+	{
+		npcProfiles.removeIf(p -> p.getId().equals(profileId));
+		savePresetsAndProfiles();
+	}
+
+	public boolean addNpcHeader(String header)
+	{
+		if (header == null || header.trim().isEmpty() || "No Header".equalsIgnoreCase(header.trim()))
+		{
+			return false;
+		}
+
+		String normalized = header.trim();
+		for (String existing : npcHeaders)
+		{
+			if (existing.equalsIgnoreCase(normalized))
+			{
+				return false;
+			}
+		}
+
+		npcHeaders.add(normalized);
+		savePresetsAndProfiles();
+		return true;
+	}
+
+	public void deleteNpcHeader(String header, boolean deleteEntries)
+	{
+		if (header == null || !npcHeaders.removeIf(existing -> existing.equalsIgnoreCase(header)))
+		{
+			return;
+		}
+
+		for (NpcPresets.CatalogEntry entry : NpcPresets.CATALOG)
+		{
+			NpcStyleProfile profile = findProfileForCatalog(entry);
+			String effectiveHeader = profile != null ? getProfileHeader(profile) : getCatalogEntryHeader(entry);
+			if (!sameHeader(effectiveHeader, header))
+			{
+				continue;
+			}
+
+			CatalogEntryState state = getOrCreateCatalogEntryState(entry);
+			state.setHeader(deleteEntries ? header : null);
+			state.setSuppressed(deleteEntries);
+			if (profile != null)
+			{
+				if (deleteEntries)
+				{
+					npcProfiles.removeIf(candidate -> profileMatchesCatalog(candidate, entry));
+				}
+				else
+				{
+					for (NpcStyleProfile candidate : npcProfiles)
+					{
+						if (profileMatchesCatalog(candidate, entry))
+						{
+							candidate.setHeader(null);
+						}
+					}
+				}
+			}
+		}
+
+		if (deleteEntries)
+		{
+			npcProfiles.removeIf(profile ->
+				findCatalogEntryForProfile(profile) == null && sameHeader(getProfileHeader(profile), header));
+		}
+		else
+		{
+			for (NpcStyleProfile profile : npcProfiles)
+			{
+				if (findCatalogEntryForProfile(profile) == null && sameHeader(getProfileHeader(profile), header))
+				{
+					profile.setHeader(null);
+				}
+			}
+		}
+
+		savePresetsAndProfiles();
+	}
+
+	public void setCatalogEntryHeader(NpcPresets.CatalogEntry entry, String header)
+	{
+		CatalogEntryState state = getOrCreateCatalogEntryState(entry);
+		state.setHeader(header);
+		state.setSuppressed(false);
+
+		for (NpcStyleProfile profile : npcProfiles)
+		{
+			if (profileMatchesCatalog(profile, entry))
+			{
+				profile.setHeader(header);
+			}
+		}
+		savePresetsAndProfiles();
+	}
+
+	public void setProfileHeader(String profileId, String header)
+	{
+		for (NpcStyleProfile profile : npcProfiles)
+		{
+			if (!profile.getId().equals(profileId))
+			{
+				continue;
+			}
+
+			for (NpcStyleProfile candidate : npcProfiles)
+			{
+				if (sameProfileIdentity(candidate, profile))
+				{
+					candidate.setHeader(header);
+				}
+			}
+			NpcPresets.CatalogEntry entry = findCatalogEntryForProfile(profile);
+			if (entry != null)
+			{
+				CatalogEntryState state = getOrCreateCatalogEntryState(entry);
+				state.setHeader(header);
+			}
+			savePresetsAndProfiles();
+			return;
+		}
+	}
+
+	public String getProfileHeader(NpcStyleProfile profile)
+	{
+		if (profile.isHeaderAssigned())
+		{
+			return profile.getHeader();
+		}
+
+		NpcPresets.CatalogEntry entry = findCatalogEntryForProfile(profile);
+		return entry != null ? getCatalogEntryHeader(entry) : null;
+	}
+
+	public String getCatalogEntryHeader(NpcPresets.CatalogEntry entry)
+	{
+		CatalogEntryState state = findCatalogEntryState(entry);
+		return state != null ? state.getHeader() : entry.getCategory();
+	}
+
+	public boolean isCatalogEntrySuppressed(NpcPresets.CatalogEntry entry)
+	{
+		CatalogEntryState state = findCatalogEntryState(entry);
+		return state != null && state.isSuppressed();
+	}
+
+	public String getProfileIdentityKey(NpcStyleProfile profile)
+	{
+		return profile.getNpcId() != null
+			? "id:" + profile.getNpcId()
+			: "name:" + NpcPresets.normalizeNamePattern(profile.getNamePattern());
+	}
+
+	private NpcPresets.CatalogEntry findCatalogEntryByIdentity(Integer npcId, String namePattern)
+	{
+		String normalizedPattern = NpcPresets.normalizeNamePattern(namePattern);
+		for (NpcPresets.CatalogEntry entry : NpcPresets.CATALOG)
+		{
+			if (npcId != null && npcId.equals(entry.getNpcId()))
+			{
+				return entry;
+			}
+			if (npcId == null && entry.getNpcId() == null && normalizedPattern != null
+				&& normalizedPattern.equals(NpcPresets.normalizeNamePattern(entry.getNamePattern())))
+			{
+				return entry;
+			}
+		}
+		return null;
+	}
+
+	private NpcPresets.CatalogEntry findCatalogEntryForProfile(NpcStyleProfile profile)
+	{
+		return findCatalogEntryByIdentity(profile.getNpcId(), profile.getNamePattern());
+	}
+
+	private static boolean profileMatchesCatalog(NpcStyleProfile profile, NpcPresets.CatalogEntry entry)
+	{
+		return entry.getNpcId() != null
+			? entry.getNpcId().equals(profile.getNpcId())
+			: profile.getNpcId() == null
+				&& NpcPresets.normalizeNamePattern(entry.getNamePattern()) != null
+				&& NpcPresets.normalizeNamePattern(entry.getNamePattern())
+					.equals(NpcPresets.normalizeNamePattern(profile.getNamePattern()));
+	}
+
+	private static boolean sameProfileIdentity(NpcStyleProfile left, NpcStyleProfile right)
+	{
+		if (left.getNpcId() != null || right.getNpcId() != null)
+		{
+			return left.getNpcId() != null && left.getNpcId().equals(right.getNpcId());
+		}
+		String leftPattern = NpcPresets.normalizeNamePattern(left.getNamePattern());
+		return leftPattern != null && leftPattern.equals(NpcPresets.normalizeNamePattern(right.getNamePattern()));
+	}
+
+	private CatalogEntryState findCatalogEntryState(NpcPresets.CatalogEntry entry)
+	{
+		String key = NpcPresets.identityKey(entry);
+		for (CatalogEntryState state : catalogEntryStates)
+		{
+			if (key.equals(state.getKey()))
+			{
+				return state;
+			}
+		}
+		return null;
+	}
+
+	private CatalogEntryState getOrCreateCatalogEntryState(NpcPresets.CatalogEntry entry)
+	{
+		CatalogEntryState state = findCatalogEntryState(entry);
+		if (state == null)
+		{
+			state = new CatalogEntryState(NpcPresets.identityKey(entry), getCatalogEntryHeader(entry), false);
+			catalogEntryStates.add(state);
+		}
+		return state;
+	}
+
+	private static boolean sameHeader(String left, String right)
+	{
+		return left != null && right != null && left.equalsIgnoreCase(right);
+	}
+
+	public NpcStyleProfile findProfileForCatalog(NpcPresets.CatalogEntry entry)
+	{
+		for (NpcStyleProfile p : npcProfiles)
+		{
+			if (entry.getNpcId() != null && entry.getNpcId().equals(p.getNpcId()))
+			{
+				return p;
+			}
+			if (entry.getNpcId() == null && p.getNpcId() == null
+				&& NpcPresets.normalizeNamePattern(entry.getNamePattern()) != null
+				&& NpcPresets.normalizeNamePattern(entry.getNamePattern())
+					.equals(NpcPresets.normalizeNamePattern(p.getNamePattern())))
+			{
+				return p;
+			}
+		}
+		return null;
+	}
+
+	public NpcStyleProfile getOrCreateProfileForCatalog(NpcPresets.CatalogEntry entry)
+	{
+		NpcStyleProfile existing = findProfileForCatalog(entry);
+		if (existing != null)
+		{
+			return existing;
+		}
+		return addProfileFromCatalog(entry);
+	}
+
+	public boolean isShowTrueTileGlobal()
+	{
+		return config.highlightTrueTile();
+	}
+
+	public boolean isShowLootTileGlobal()
+	{
+		return config.highlightLootTile();
+	}
+
+	public LootTileShape getGlobalLootTileShape()
+	{
+		return config.lootTileShape();
+	}
+
+	public Color getGlobalLootFillColor()
+	{
+		return config.lootTileFillColor();
+	}
+
+	public Color getGlobalLootOutlineColor()
+	{
+		return config.lootTileOutlineColor();
+	}
+
+	public Color getGlobalTrueOutlineColor()
+	{
+		return config.trueTileOutlineColor();
+	}
+
+	public Color getGlobalTrueFillColor()
+	{
+		return config.trueTileFillColor();
+	}
+
+	public void resolvePreviewTileSize(NpcStyleProfile profile, int fallbackSize, Consumer<Integer> callback)
+	{
+		clientThread.invokeLater(() -> {
+			int tileSize = fallbackSize;
+			for (NPC npc : client.getNpcs())
+			{
+				boolean matchesProfile = profile.getNpcId() != null
+					? profile.getNpcId() == npc.getId()
+					: profile.getNamePattern() != null
+						&& npc.getName() != null
+						&& WildcardMatcher.matches(profile.getNamePattern(), npc.getName());
+				if (!matchesProfile)
+				{
+					continue;
+				}
+
+				NPCComposition composition = npc.getTransformedComposition();
+				if (composition != null && composition.getSize() > 0)
+				{
+					tileSize = composition.getSize();
+					break;
+				}
+			}
+
+			int resolvedTileSize = tileSize;
+			SwingUtilities.invokeLater(() -> callback.accept(resolvedTileSize));
+		});
+	}
+
+	private NpcStyleProfile resolveProfileForNpc(NPC npc)
+	{
+		if (npc == null)
+		{
+			return null;
+		}
+		for (NpcStyleProfile profile : npcProfiles)
+		{
+			if (profile.isEnabled() && profile.getNpcId() != null && profile.getNpcId() == npc.getId())
+			{
+				return profile;
+			}
+		}
+		for (NpcStyleProfile profile : npcProfiles)
+		{
+			if (profile.isEnabled() && profile.getNpcId() == null && profile.matches(npc))
+			{
+				return profile;
+			}
+		}
+		return null;
+	}
+
+	private void openNpcInSidebar(NPC npc)
+	{
+		if (npc == null || npc.getName() == null)
+		{
+			return;
+		}
+
+		NpcStyleProfile existing = resolveProfileForNpc(npc);
+		if (existing == null)
+		{
+			existing = NpcStyleProfile.forName(npc.getName());
+			npcProfiles.add(0, existing);
+			savePresetsAndProfiles();
+		}
+
+		final String targetId = existing.getId();
+		SwingUtilities.invokeLater(() -> {
+			if (navButton != null)
+			{
+				clientToolbar.openPanel(navButton);
+			}
+			if (panel != null)
+			{
+				panel.focusProfile(targetId);
+			}
 		});
 	}
 
@@ -162,7 +999,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 		}
 	}
 
-		@Subscribe
+	@Subscribe
 	public void onNpcDespawned(NpcDespawned event)
 	{
 		NPC npc = event.getNpc();
@@ -187,6 +1024,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 			ensureMarker(npc);
 		}
 	}
+
 	@Subscribe
 	public void onMenuOptionClicked(MenuOptionClicked event)
 	{
@@ -254,7 +1092,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 		{
 			NPC npc = (NPC) actor;
 			autoTaggedNpcs.remove(npc.getIndex());
-			if (!npcTags.contains(npc.getIndex()) && !highlightMatchesNPCName(npc.getName()))
+			if (!shouldHighlight(npc))
 			{
 				removeMarker(npc);
 			}
@@ -275,7 +1113,6 @@ public class GroundNpcHighlightPlugin extends Plugin
 		return Arrays.stream(comp.getActions())
 			.anyMatch(action -> action != null && "Attack".equalsIgnoreCase(Text.removeTags(action)));
 	}
-
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
@@ -287,21 +1124,22 @@ public class GroundNpcHighlightPlugin extends Plugin
 
 		int plane = client.getPlane();
 		boolean showTrueTile = config.highlightTrueTile();
-		boolean showLootTile = config.highlightLootTile();
+		boolean showLootTile = showTrueTile && config.highlightLootTile();
+		LootTileShape lootShape = config.lootTileShape();
 		boolean showAggroRing = config.showAggroRing();
-		int aggroRadius = showAggroRing ? config.aggroRadius() : 0;
-		Color aggroColor = config.aggroRingColor();
+		int globalAggroRadius = config.aggroRadius();
+		Color globalAggroColor = config.aggroRingColor();
 		int aggroWidth = config.aggroRingWidth();
-		Color trueFill = config.trueTileFillColor();
-		Color trueOutline = config.trueTileOutlineColor();
+		Color globalTrueFill = config.trueTileFillColor();
+		Color globalTrueOutline = config.trueTileOutlineColor();
 		Color lootFill = config.lootTileFillColor();
 		Color lootOutline = config.lootTileOutlineColor();
 		int outlineWidth = config.outlineWidth();
 		int heightOffset = config.heightOffset();
 
-		Set<WorldPoint> currentAggroTiles = (aggroRadius > 0 && aggroColor.getAlpha() > 0 && aggroWidth > 0)
-			? new HashSet<>()
-			: Collections.emptySet();
+		Map<Color, Set<WorldPoint>> aggroTilesByColor = (showAggroRing && aggroWidth > 0)
+			? new LinkedHashMap<>()
+			: Collections.emptyMap();
 
 		for (Map.Entry<NPC, CachedMarker> entry : activeMarkers.entrySet())
 		{
@@ -324,39 +1162,73 @@ public class GroundNpcHighlightPlugin extends Plugin
 				continue;
 			}
 
-						int size = getNpcSize(npc);
+			int size = getNpcSize(npc);
+			boolean renderLootTile = showLootTile && size > 1;
+			NpcStyleProfile profile = resolveProfileForNpc(npc);
 
-			int npcRadius = 0;
-			if (showAggroRing && npc.getName() != null)
+			if (showAggroRing && wp.getPlane() == plane && aggroWidth > 0)
 			{
-				Integer custom = npcRangeMap.get(npc.getName().toLowerCase());
-				npcRadius = (custom != null && custom > 0) ? custom : config.aggroRadius();
-			}
-
-			if (npcRadius > 0 && wp.getPlane() == plane && aggroColor.getAlpha() > 0 && aggroWidth > 0)
-			{
-				int minX = wp.getX() - npcRadius;
-				int maxX = wp.getX() + size - 1 + npcRadius;
-				int minY = wp.getY() - npcRadius;
-				int maxY = wp.getY() + size - 1 + npcRadius;
-
-				for (int x = minX; x <= maxX; x++)
+				if (profile != null && !profile.getRings().isEmpty())
 				{
-					for (int y = minY; y <= maxY; y++)
+					for (AttachedRing ring : profile.getRings())
 					{
-						currentAggroTiles.add(new WorldPoint(x, y, plane));
+						RingPreset preset = findPresetById(ring.getPresetId());
+						Color ringColor = preset != null ? preset.getColor() : ring.getCustomColor();
+						int radius = ring.getRadiusOverride() != null
+							? ring.getRadiusOverride()
+							: (preset != null ? preset.getDefaultRadius() : globalAggroRadius);
+
+						if (radius > 0 && ringColor != null && ringColor.getAlpha() > 0)
+						{
+							addChebyshevRingTiles(aggroTilesByColor, ringColor, wp, size, radius, plane);
+						}
+					}
+				}
+				else
+				{
+					int fallbackRadius = globalAggroRadius;
+					if (npc.getName() != null)
+					{
+						Integer legacyCustom = npcRangeMap.get(npc.getName().toLowerCase());
+						if (legacyCustom != null && legacyCustom > 0)
+						{
+							fallbackRadius = legacyCustom;
+						}
+					}
+
+					if (fallbackRadius > 0 && globalAggroColor.getAlpha() > 0)
+					{
+						addChebyshevRingTiles(aggroTilesByColor, globalAggroColor, wp, size, fallbackRadius, plane);
 					}
 				}
 			}
 
-			if (!showTrueTile && !showLootTile)
+			if (!showTrueTile && !renderLootTile)
 			{
 				obj.setActive(false);
 				cached.lastWorldPoint = null;
 				continue;
 			}
 
-			if (wp.equals(cached.lastWorldPoint) && size == cached.lastSize && obj.isActive())
+			Color effectiveTrueFill = (profile != null && profile.getTrueTileFillColor() != null)
+				? profile.getTrueTileFillColor()
+				: globalTrueFill;
+			Color effectiveTrueOutline = (profile != null && profile.getTrueTileOutlineColor() != null)
+				? profile.getTrueTileOutlineColor()
+				: globalTrueOutline;
+			Color effectiveLootFill = (profile != null && profile.getLootTileFillColor() != null)
+				? profile.getLootTileFillColor()
+				: lootFill;
+			Color effectiveLootOutline = (profile != null && profile.getLootTileOutlineColor() != null)
+				? profile.getLootTileOutlineColor()
+				: lootOutline;
+
+			int styleHash = Arrays.hashCode(new Object[]{
+				effectiveTrueFill, effectiveTrueOutline, effectiveLootFill, effectiveLootOutline,
+				lootShape, showTrueTile, renderLootTile, outlineWidth, heightOffset
+			});
+
+			if (wp.equals(cached.lastWorldPoint) && size == cached.lastSize && styleHash == cached.lastStyleHash && obj.isActive())
 			{
 				continue;
 			}
@@ -381,11 +1253,12 @@ public class GroundNpcHighlightPlugin extends Plugin
 				plane,
 				size,
 				showTrueTile,
-				showLootTile,
-				trueFill,
-				trueOutline,
-				lootFill,
-				lootOutline,
+				renderLootTile,
+				lootShape,
+				effectiveTrueFill,
+				effectiveTrueOutline,
+				effectiveLootFill,
+				effectiveLootOutline,
 				outlineWidth,
 				heightOffset
 			);
@@ -404,33 +1277,196 @@ public class GroundNpcHighlightPlugin extends Plugin
 
 			cached.lastWorldPoint = wp;
 			cached.lastSize = size;
+			cached.lastStyleHash = styleHash;
 		}
 
-		updateMergedAggroRing(currentAggroTiles, plane, aggroRadius, aggroColor, aggroWidth, heightOffset);
+		updateMergedAggroRing(aggroTilesByColor, plane, aggroWidth, heightOffset);
 	}
 
+	private void addChebyshevRingTiles(
+		Map<Color, Set<WorldPoint>> tilesByColor,
+		Color color,
+		WorldPoint wp,
+		int size,
+		int radius,
+		int plane)
+	{
+		Set<WorldPoint> set = tilesByColor.computeIfAbsent(color, k -> new HashSet<>());
+		int minX = wp.getX() - radius;
+		int maxX = wp.getX() + size - 1 + radius;
+		int minY = wp.getY() - radius;
+		int maxY = wp.getY() + size - 1 + radius;
+
+		for (int x = minX; x <= maxX; x++)
+		{
+			for (int y = minY; y <= maxY; y++)
+			{
+				set.add(new WorldPoint(x, y, plane));
+			}
+		}
+	}
+
+	@Subscribe
+	public void onBeforeRender(BeforeRender event)
+	{
+		HpDisplayMode mode = config.hpDisplayMode();
+		if (client.getGameState() != GameState.LOGGED_IN || mode == HpDisplayMode.OFF || activeMarkers.isEmpty())
+		{
+			for (CachedMarker cached : activeMarkers.values())
+			{
+				cached.hpObj.setActive(false);
+				cached.lastHpKey = null;
+			}
+			return;
+		}
+		Player local = client.getLocalPlayer();
+		Actor target = local != null ? local.getInteracting() : null;
+		boolean targetOnly = config.hpTargetFilter() == GroundNpcHighlightConfig.HpTargetFilter.CURRENT_TARGET;
+		int scale = config.hpTextScale();
+		Color color = config.hpTextColor();
+		boolean outline = config.hpDarkOutline();
+		Map<WorldPoint, Integer> stackCounts = new HashMap<>();
+
+		for (Map.Entry<NPC, CachedMarker> entry : activeMarkers.entrySet())
+		{
+			NPC npc = entry.getKey();
+			CachedMarker cached = entry.getValue();
+			if (npc == null || npc.isDead() || npcUtil.isDying(npc) || (targetOnly && npc != target))
+			{
+				cached.hpObj.setActive(false);
+				cached.lastHpKey = null;
+				continue;
+			}
+			String text = formatHpText(npc, mode);
+			WorldPoint wp = npc.getWorldLocation();
+			int stackIdx = wp != null ? stackCounts.getOrDefault(wp, 0) : 0;
+			if (wp != null)
+			{
+				stackCounts.put(wp, stackIdx + 1);
+			}
+
+			Integer cameraPitch = positionHpObject(npc, cached.hpObj, stackIdx * (scale * 2 + 6));
+			if (cameraPitch == null)
+			{
+				cached.hpObj.setActive(false);
+				continue;
+			}
+
+			String modelKey = text + "|" + scale + "|" + color.getRGB() + "|" + outline + "|" + cameraPitch;
+			if (!modelKey.equals(cached.lastHpKey))
+			{
+				Model m = hpTextBuilder.getOrBuildModel(client, text, scale, color, outline, cameraPitch);
+				if (m == null)
+				{
+					cached.hpObj.setActive(false);
+					continue;
+				}
+				cached.hpObj.setModel(m);
+				cached.lastHpKey = modelKey;
+			}
+			cached.hpObj.setActive(true);
+		}
+	}
+
+	private String formatHpText(NPC npc, HpDisplayMode mode)
+	{
+		int ratio = npc.getHealthRatio();
+		int scale = npc.getHealthScale();
+		Integer maxHp = npcManager.getHealth(npc.getId());
+
+		if (ratio < 0)
+		{
+			if (mode == HpDisplayMode.PERCENTAGE)
+			{
+				return "100%";
+			}
+			return (maxHp != null && maxHp > 0) ? String.valueOf(maxHp) : "100%";
+		}
+
+		if (scale <= 0)
+		{
+			return mode == HpDisplayMode.PERCENTAGE || maxHp == null || maxHp <= 0
+				? "100%"
+				: String.valueOf(maxHp);
+		}
+
+		float pct = (float) ratio / (float) scale;
+		if (mode == HpDisplayMode.PERCENTAGE)
+		{
+			return Math.round(pct * 100f) + "%";
+		}
+
+		if (maxHp == null || maxHp <= 0)
+		{
+			return Math.round(pct * 100f) + "%";
+		}
+		int cur = Math.max(ratio > 0 ? 1 : 0, Math.round(pct * maxHp));
+		return String.valueOf(cur);
+	}
+
+		private Integer positionHpObject(NPC npc, RuneLiteObject hpObj, int stackLift)
+	{
+		LocalPoint swLp = npc.getLocalLocation();
+		if (swLp == null)
+		{
+			return null;
+		}
+
+		int size = getNpcSize(npc);
+		int cx = swLp.getX();
+		int cy = swLp.getY();
+		double cameraDx = client.getCameraX() - cx;
+		double cameraDy = client.getCameraY() - cy;
+		double cameraDistance = Math.hypot(cameraDx, cameraDy);
+		double cameraDirX = cameraDistance == 0 ? 0 : cameraDx / cameraDistance;
+		double cameraDirY = cameraDistance == 0 ? 0 : cameraDy / cameraDistance;
+		double cameraRightX = -cameraDirY;
+		double cameraRightY = cameraDirX;
+
+		boolean inFront = config.hpPlacementMode() == GroundNpcHighlightConfig.HpPlacementMode.IN_FRONT;
+		int forwardRadius = inFront ? (size * 64) + config.hpForwardPadding() : 0;
+		int sidewaysOffset = config.hpSidewaysOffset();
+
+		int tx = cx + (int) Math.round(cameraDirX * forwardRadius + cameraRightX * sidewaysOffset);
+		int ty = cy + (int) Math.round(cameraDirY * forwardRadius + cameraRightY * sidewaysOffset);
+		LocalPoint targetLp = new LocalPoint(tx, ty, client.getTopLevelWorldView());
+
+		int plane = client.getTopLevelWorldView().getPlane();
+		int groundH = Perspective.getTileHeight(client, targetLp.isInScene() ? targetLp : swLp, plane);
+		int baseLift = inFront ? config.hpHeightOffset() : (npc.getLogicalHeight() + config.hpHeightOffset());
+		int tz = groundH - baseLift - stackLift;
+
+		hpObj.setLocation(targetLp, plane);
+		hpObj.setZ(tz);
+		double cameraAngle = Math.atan2(-(client.getCameraX() - tx), -(client.getCameraY() - ty));
+		int orientation = (int) Math.round(cameraAngle * (1024.0 / Math.PI));
+		hpObj.setOrientation(orientation & 2047);
+
+		double readoutCameraDx = client.getCameraX() - tx;
+		double readoutCameraDy = client.getCameraY() - ty;
+		double readoutCameraDz = client.getCameraZ() - tz;
+		double horizontalDistance = Math.hypot(readoutCameraDx, readoutCameraDy);
+		double pitchAngle = Math.atan2(readoutCameraDz, horizontalDistance);
+		return (int) Math.round(pitchAngle * (1024.0 / Math.PI)) & 2047;
+	}
 	private void updateMergedAggroRing(
-		Set<WorldPoint> aggroTiles,
+		Map<Color, Set<WorldPoint>> aggroTilesByColor,
 		int plane,
-		int aggroRadius,
-		Color aggroColor,
 		int aggroWidth,
 		int heightOffset)
 	{
-		if (aggroTiles.isEmpty())
+		if (aggroTilesByColor.isEmpty())
 		{
 			hideAggroRingObjects();
-			lastAggroTiles = Collections.emptySet();
+			lastAggroTilesByColor = Collections.emptyMap();
 			return;
 		}
 
 		if (!aggroRingObjects.isEmpty()
 			&& aggroRingObjects.get(0).isActive()
-			&& aggroTiles.equals(lastAggroTiles)
-			&& aggroRadius == lastAggroRadius
+			&& aggroTilesByColor.equals(lastAggroTilesByColor)
 			&& aggroWidth == lastAggroWidth
-			&& lastAggroHeightOffset == heightOffset
-			&& aggroColor.equals(lastAggroColor))
+			&& lastAggroHeightOffset == heightOffset)
 		{
 			return;
 		}
@@ -439,98 +1475,104 @@ public class GroundNpcHighlightPlugin extends Plugin
 		int yOffset = -heightOffset;
 		int poolIndex = 0;
 
-		for (WorldPoint wp : aggroTiles)
+		for (Map.Entry<Color, Set<WorldPoint>> colorGroup : aggroTilesByColor.entrySet())
 		{
-			boolean drawSouth = !aggroTiles.contains(wp.dy(-1));
-			boolean drawEast = !aggroTiles.contains(wp.dx(1));
-			boolean drawNorth = !aggroTiles.contains(wp.dy(1));
-			boolean drawWest = !aggroTiles.contains(wp.dx(-1));
+			Color ringColor = colorGroup.getKey();
+			Set<WorldPoint> aggroTiles = colorGroup.getValue();
 
-			if (!drawSouth && !drawEast && !drawNorth && !drawWest)
+			for (WorldPoint wp : aggroTiles)
 			{
-				continue;
+				boolean drawSouth = !aggroTiles.contains(wp.dy(-1));
+				boolean drawEast = !aggroTiles.contains(wp.dx(1));
+				boolean drawNorth = !aggroTiles.contains(wp.dy(1));
+				boolean drawWest = !aggroTiles.contains(wp.dx(-1));
+
+				if (!drawSouth && !drawEast && !drawNorth && !drawWest)
+				{
+					continue;
+				}
+
+				LocalPoint tileLp = LocalPoint.fromWorld(client, wp);
+				if (tileLp == null || !tileLp.isInScene())
+				{
+					continue;
+				}
+
+				int tileH = Perspective.getTileHeight(client, tileLp, plane);
+
+				int hC = yOffset;
+				int hSW = getRelHeight(tileLp, -halfTile, -halfTile, plane, tileH, yOffset);
+				int hSE = getRelHeight(tileLp, halfTile, -halfTile, plane, tileH, yOffset);
+				int hNE = getRelHeight(tileLp, halfTile, halfTile, plane, tileH, yOffset);
+				int hNW = getRelHeight(tileLp, -halfTile, halfTile, plane, tileH, yOffset);
+
+				int bS = drawSouth ? aggroWidth : 0;
+				int bE = drawEast ? aggroWidth : 0;
+				int bN = drawNorth ? aggroWidth : 0;
+				int bW = drawWest ? aggroWidth : 0;
+
+				int x0 = -halfTile, x1 = halfTile;
+				int z0 = -halfTile, z1 = halfTile;
+				int ix0 = x0 + bW, ix1 = x1 - bE;
+				int iz0 = z0 + bS, iz1 = z1 - bN;
+
+				int ihSW = interpHeight(hC, hSW, bW, bS, halfTile);
+				int ihSE = interpHeight(hC, hSE, bE, bS, halfTile);
+				int ihNE = interpHeight(hC, hNE, bE, bN, halfTile);
+				int ihNW = interpHeight(hC, hNW, bW, bN, halfTile);
+
+				List<ModelData> parts = new ArrayList<>(4);
+				if (bS > 0)
+				{
+					ModelData q = makeQuad(x0, hSW, z0, x1, hSE, z0, ix1, ihSE, iz0, ix0, ihSW, iz0, ringColor);
+					if (q != null) parts.add(q);
+				}
+				if (bE > 0)
+				{
+					ModelData q = makeQuad(x1, hSE, z0, x1, hNE, z1, ix1, ihNE, iz1, ix1, ihSE, iz0, ringColor);
+					if (q != null) parts.add(q);
+				}
+				if (bN > 0)
+				{
+					ModelData q = makeQuad(x1, hNE, z1, x0, hNW, z1, ix0, ihNW, iz1, ix1, ihNE, iz1, ringColor);
+					if (q != null) parts.add(q);
+				}
+				if (bW > 0)
+				{
+					ModelData q = makeQuad(x0, hNW, z1, x0, hSW, z0, ix0, ihSW, iz0, ix0, ihNW, iz1, ringColor);
+					if (q != null) parts.add(q);
+				}
+
+				if (parts.isEmpty())
+				{
+					continue;
+				}
+
+				ModelData merged = client.mergeModels(parts.toArray(new ModelData[0]));
+				Model model = merged != null ? merged.light() : null;
+				if (model == null)
+				{
+					continue;
+				}
+
+				RuneLiteObject obj;
+				if (poolIndex < aggroRingObjects.size())
+				{
+					obj = aggroRingObjects.get(poolIndex);
+				}
+				else
+				{
+					obj = client.createRuneLiteObject();
+					obj.setDrawFrontTilesFirst(true);
+					aggroRingObjects.add(obj);
+				}
+				poolIndex++;
+
+				obj.setModel(model);
+				obj.setLocation(tileLp, plane);
+				obj.setZ(tileH);
+				obj.setActive(true);
 			}
-
-			LocalPoint tileLp = LocalPoint.fromWorld(client, wp);
-			if (tileLp == null || !tileLp.isInScene())
-			{
-				continue;
-			}
-
-			int tileH = Perspective.getTileHeight(client, tileLp, plane);
-
-			int hC = yOffset;
-			int hSW = getRelHeight(tileLp, -halfTile, -halfTile, plane, tileH, yOffset);
-			int hSE = getRelHeight(tileLp, halfTile, -halfTile, plane, tileH, yOffset);
-			int hNE = getRelHeight(tileLp, halfTile, halfTile, plane, tileH, yOffset);
-			int hNW = getRelHeight(tileLp, -halfTile, halfTile, plane, tileH, yOffset);
-
-			int bS = drawSouth ? aggroWidth : 0;
-			int bE = drawEast ? aggroWidth : 0;
-			int bN = drawNorth ? aggroWidth : 0;
-			int bW = drawWest ? aggroWidth : 0;
-
-			int x0 = -halfTile, x1 = halfTile;
-			int z0 = -halfTile, z1 = halfTile;
-			int ix0 = x0 + bW, ix1 = x1 - bE;
-			int iz0 = z0 + bS, iz1 = z1 - bN;
-
-			int ihSW = interpHeight(hC, hSW, bW, bS, halfTile);
-			int ihSE = interpHeight(hC, hSE, bE, bS, halfTile);
-			int ihNE = interpHeight(hC, hNE, bE, bN, halfTile);
-			int ihNW = interpHeight(hC, hNW, bW, bN, halfTile);
-
-			List<ModelData> parts = new ArrayList<>(4);
-			if (bS > 0)
-			{
-				ModelData q = makeQuad(x0, hSW, z0, x1, hSE, z0, ix1, ihSE, iz0, ix0, ihSW, iz0, aggroColor);
-				if (q != null) parts.add(q);
-			}
-			if (bE > 0)
-			{
-				ModelData q = makeQuad(x1, hSE, z0, x1, hNE, z1, ix1, ihNE, iz1, ix1, ihSE, iz0, aggroColor);
-				if (q != null) parts.add(q);
-			}
-			if (bN > 0)
-			{
-				ModelData q = makeQuad(x1, hNE, z1, x0, hNW, z1, ix0, ihNW, iz1, ix1, ihNE, iz1, aggroColor);
-				if (q != null) parts.add(q);
-			}
-			if (bW > 0)
-			{
-				ModelData q = makeQuad(x0, hNW, z1, x0, hSW, z0, ix0, ihSW, iz0, ix0, ihNW, iz1, aggroColor);
-				if (q != null) parts.add(q);
-			}
-
-			if (parts.isEmpty())
-			{
-				continue;
-			}
-
-			ModelData merged = client.mergeModels(parts.toArray(new ModelData[0]));
-			Model model = merged != null ? merged.light() : null;
-			if (model == null)
-			{
-				continue;
-			}
-
-			RuneLiteObject obj;
-			if (poolIndex < aggroRingObjects.size())
-			{
-				obj = aggroRingObjects.get(poolIndex);
-			}
-			else
-			{
-				obj = client.createRuneLiteObject();
-				obj.setDrawFrontTilesFirst(true);
-				aggroRingObjects.add(obj);
-			}
-			poolIndex++;
-
-			obj.setModel(model);
-			obj.setLocation(tileLp, plane);
-			obj.setZ(tileH);
-			obj.setActive(true);
 		}
 
 		for (int i = poolIndex; i < aggroRingObjects.size(); i++)
@@ -538,11 +1580,80 @@ public class GroundNpcHighlightPlugin extends Plugin
 			aggroRingObjects.get(i).setActive(false);
 		}
 
-		lastAggroTiles = aggroTiles;
-		lastAggroRadius = aggroRadius;
+		Map<Color, Set<WorldPoint>> snapshot = new LinkedHashMap<>();
+		for (Map.Entry<Color, Set<WorldPoint>> e : aggroTilesByColor.entrySet())
+		{
+			snapshot.put(e.getKey(), new HashSet<>(e.getValue()));
+		}
+		lastAggroTilesByColor = snapshot;
 		lastAggroWidth = aggroWidth;
-		lastAggroColor = aggroColor;
 		lastAggroHeightOffset = heightOffset;
+	}
+
+	@Subscribe(priority = -1.0f)
+	public void onMenuOpened(MenuOpened event)
+	{
+		MenuEntry[] menuEntries = event.getMenuEntries();
+		if (menuEntries == null || menuEntries.length < 2)
+		{
+			return;
+		}
+
+		List<MenuEntry> entries = new ArrayList<>(Arrays.asList(menuEntries));
+		List<MenuEntry> tagEntries = new ArrayList<>(entries);
+		boolean changed = false;
+
+		for (MenuEntry tagEntry : tagEntries)
+		{
+			if (tagEntry.getType() != MenuAction.RUNELITE
+				|| !(TAG.equals(tagEntry.getOption()) || UNTAG.equals(tagEntry.getOption())))
+			{
+				continue;
+			}
+
+			MenuEntry tagAllEntry = null;
+			for (MenuEntry candidate : entries)
+			{
+				if (candidate.getType() == MenuAction.RUNELITE
+					&& (TAG_ALL.equals(candidate.getOption()) || UNTAG_ALL.equals(candidate.getOption()))
+					&& candidate.getIdentifier() == tagEntry.getIdentifier()
+					&& candidate.getWorldViewId() == tagEntry.getWorldViewId()
+					&& Objects.equals(candidate.getTarget(), tagEntry.getTarget()))
+				{
+					tagAllEntry = candidate;
+					break;
+				}
+			}
+
+			int tagIndex = entries.indexOf(tagEntry);
+			if (tagAllEntry == null)
+			{
+				if (tagIndex > 1)
+				{
+					entries.remove(tagEntry);
+					entries.add(1, tagEntry);
+					changed = true;
+				}
+				continue;
+			}
+
+			int tagAllIndex = entries.indexOf(tagAllEntry);
+			if (tagAllIndex != 1 || tagIndex != 2)
+			{
+				entries.remove(tagEntry);
+				entries.remove(tagAllEntry);
+				entries.add(1, tagAllEntry);
+				entries.add(2, tagEntry);
+				changed = true;
+			}
+		}
+
+		if (changed)
+		{
+			MenuEntry[] reorderedEntries = entries.toArray(new MenuEntry[0]);
+			event.setMenuEntries(reorderedEntries);
+			client.getMenu().setMenuEntries(reorderedEntries);
+		}
 	}
 
 	@Subscribe
@@ -551,7 +1662,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 		MenuEntry menuEntry = event.getMenuEntry();
 		NPC npc = menuEntry.getNpc();
 
-		if (npc == null || menuEntry.getType() != MenuAction.EXAMINE_NPC || !client.isKeyPressed(KeyCode.KC_SHIFT))
+		if (npc == null || menuEntry.getType() != MenuAction.EXAMINE_NPC)
 		{
 			return;
 		}
@@ -562,13 +1673,36 @@ public class GroundNpcHighlightPlugin extends Plugin
 			return;
 		}
 
+		boolean shiftPressed = client.isKeyPressed(KeyCode.KC_SHIFT);
+		if (!shiftPressed)
+		{
+			client.createMenuEntry(-1)
+				.setOption(EDIT_MARKERS)
+				.setTarget(event.getTarget())
+				.setWorldViewId(menuEntry.getWorldViewId())
+				.setIdentifier(event.getIdentifier())
+				.setType(MenuAction.RUNELITE)
+				.onClick(entry -> {
+					WorldView wv = client.getWorldView(entry.getWorldViewId());
+					if (wv != null)
+					{
+						openNpcInSidebar(wv.npcs().byIndex(entry.getIdentifier()));
+					}
+				});
+		}
+
+		if (!shiftPressed)
+		{
+			return;
+		}
+
 		boolean nameMatch = highlights.stream().anyMatch(npcName::equalsIgnoreCase);
 		boolean idMatch = npcTags.contains(npc.getIndex());
 		boolean wildcardMatch = highlights.stream()
 			.filter(h -> !h.equalsIgnoreCase(npcName))
 			.anyMatch(h -> WildcardMatcher.matches(h, npcName));
 
-		int idx = -1;
+		int idx = -2;
 
 		client.createMenuEntry(idx--)
 			.setOption(idMatch ? UNTAG : TAG)
@@ -588,13 +1722,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 				.setType(MenuAction.RUNELITE)
 				.onClick(this::tag);
 		}
-		client.createMenuEntry(idx--)
-			.setOption(SET_RANGE)
-			.setTarget(event.getTarget())
-			.setWorldViewId(menuEntry.getWorldViewId())
-			.setIdentifier(event.getIdentifier())
-			.setType(MenuAction.RUNELITE)
-			.onClick(this::promptSetRange);
+
 	}
 
 	private void tag(MenuEntry entry)
@@ -617,7 +1745,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 			if (npcTags.contains(id))
 			{
 				npcTags.remove(id);
-				if (!highlightMatchesNPCName(npc.getName()))
+				if (!shouldHighlight(npc))
 				{
 					removeMarker(npc);
 				}
@@ -639,71 +1767,6 @@ public class GroundNpcHighlightPlugin extends Plugin
 			configManager.setConfiguration(CONFIG_GROUP, KEY_HIGHLIGHTS, Text.toCSV(updated));
 			rebuild();
 		}
-	}
-
-		private void saveNpcRanges()
-	{
-		List<String> entries = new ArrayList<>();
-		for (Map.Entry<String, Integer> e : npcRangeMap.entrySet())
-		{
-			entries.add(e.getKey() + ":" + e.getValue());
-		}
-		configManager.setConfiguration(CONFIG_GROUP, KEY_NPC_RANGES, Text.toCSV(entries));
-	}
-
-		private void promptSetRange(MenuEntry entry)
-	{
-		WorldView wv = client.getWorldView(entry.getWorldViewId());
-		if (wv == null)
-		{
-			return;
-		}
-
-		NPC npc = wv.npcs().byIndex(entry.getIdentifier());
-		if (npc == null || npc.getName() == null)
-		{
-			return;
-		}
-
-		String npcName = npc.getName();
-		int defaultVal = npcRangeMap.getOrDefault(npcName.toLowerCase(), config.aggroRadius());
-
-		Player local = client.getLocalPlayer();
-		if (local != null && npc.getWorldArea() != null && local.getWorldArea() != null)
-		{
-			int currentDist = npc.getWorldArea().distanceTo(local.getWorldArea());
-			if (currentDist >= 1 && currentDist <= 15)
-			{
-				defaultVal = currentDist;
-			}
-		}
-
-
-		    chatboxPanelManager.openTextInput("Set range for " + npcName + " (0 to reset):")
-			.value(String.valueOf(defaultVal))
-			.onDone((String input) -> {
-				clientThread.invokeLater(() -> {
-					try
-					{
-						int parsed = Integer.parseInt(input.trim());
-						String key = npcName.toLowerCase();
-						if (parsed <= 0)
-						{
-							npcRangeMap.remove(key);
-						}
-						else
-						{
-							npcRangeMap.put(key, Math.min(15, parsed));
-						}
-						saveNpcRanges();
-						lastAggroTiles = Collections.emptySet();
-					}
-					catch (NumberFormatException ignored)
-					{
-					}
-				});
-			})
-			.build();
 	}
 
 	private void rebuild()
@@ -734,7 +1797,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 				}
 			}
 		}
-		
+
 		clearAllMarkers();
 
 		if (client.getGameState() != GameState.LOGGED_IN && client.getGameState() != GameState.LOADING)
@@ -744,7 +1807,6 @@ public class GroundNpcHighlightPlugin extends Plugin
 
 		rebuildWorldView(client.getTopLevelWorldView());
 	}
-
 	private void rebuildWorldView(WorldView wv)
 	{
 		for (NPC npc : wv.npcs())
@@ -766,8 +1828,9 @@ public class GroundNpcHighlightPlugin extends Plugin
 		{
 			return false;
 		}
+		boolean profileMatch = resolveProfileForNpc(npc) != null;
 		boolean autoMatch = config.autoTagCombat() && autoTaggedNpcs.contains(npc.getIndex());
-		return autoMatch || npcTags.contains(npc.getIndex()) || highlightMatchesNPCName(npc.getName());
+		return profileMatch || autoMatch || npcTags.contains(npc.getIndex()) || highlightMatchesNPCName(npc.getName());
 	}
 
 	private boolean highlightMatchesNPCName(String npcName)
@@ -785,18 +1848,20 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private void ensureMarker(NPC npc)
 	{
 		activeMarkers.computeIfAbsent(npc, k -> {
-			RuneLiteObject obj = client.createRuneLiteObject();
-			obj.setDrawFrontTilesFirst(true);
-			return new CachedMarker(obj);
+			RuneLiteObject groundObj = client.createRuneLiteObject();
+			groundObj.setDrawFrontTilesFirst(true);
+			RuneLiteObject healthObj = client.createRuneLiteObject();
+			return new CachedMarker(groundObj, healthObj);
 		});
 	}
 
 	private void removeMarker(NPC npc)
 	{
-		CachedMarker cached = activeMarkers.remove(npc);
-		if (cached != null)
+		CachedMarker entry = activeMarkers.remove(npc);
+		if (entry != null)
 		{
-			cached.obj.setActive(false);
+			entry.obj.setActive(false);
+			entry.hpObj.setActive(false);
 		}
 	}
 
@@ -805,8 +1870,10 @@ public class GroundNpcHighlightPlugin extends Plugin
 		for (CachedMarker cached : activeMarkers.values())
 		{
 			cached.obj.setActive(false);
+			cached.hpObj.setActive(false);
 		}
 		activeMarkers.clear();
+		hpTextBuilder.clearCache();
 
 		for (RuneLiteObject obj : aggroRingObjects)
 		{
@@ -814,7 +1881,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 		}
 		aggroRingObjects.clear();
 		autoTaggedNpcs.clear();
-		lastAggroTiles = Collections.emptySet();
+		lastAggroTilesByColor = Collections.emptyMap();
 	}
 
 	private void hideAggroRingObjects()
@@ -831,6 +1898,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 		int tileSpan,
 		boolean showTrueTile,
 		boolean showLootTile,
+		LootTileShape lootShape,
 		Color trueFill,
 		Color trueOutline,
 		Color lootFill,
@@ -844,7 +1912,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 		int halfTile = tileSize / 2;
 		int yOffset = -heightOffset;
 
-		boolean replaceSwWithLoot = showLootTile && (tileSpan > 1 || !showTrueTile);
+		boolean replaceSwWithLoot = TileHighlightPolicy.shouldRenderLootTile(showTrueTile, showLootTile, tileSpan);
 
 		List<ModelData> parts = new ArrayList<>();
 
@@ -874,6 +1942,50 @@ public class GroundNpcHighlightPlugin extends Plugin
 				int hSE = getRelHeight(subCenter, halfTile, -halfTile, plane, baseCenterH, yOffset);
 				int hNE = getRelHeight(subCenter, halfTile, halfTile, plane, baseCenterH, yOffset);
 				int hNW = getRelHeight(subCenter, -halfTile, halfTile, plane, baseCenterH, yOffset);
+
+				if (renderAsLoot && lootShape == LootTileShape.DIAGONAL_CORNER)
+				{
+					int x0 = cx - halfTile, x1 = cx + halfTile;
+					int z0 = cz - halfTile, z1 = cz + halfTile;
+					if (showTrueTile && trueFill.getAlpha() > 0)
+					{
+						parts.add(makeQuad(
+							x1, hSE, z0,
+							x1, hNE, z1,
+							x0, hNW, z1,
+							x1, hSE, z0,
+							trueFill
+						));
+					}
+					if (lootFill.getAlpha() > 0)
+					{
+						parts.add(makeQuad(x0, hSW, z0, x1, hSE, z0, x0, hNW, z1, x0, hSW, z0, lootFill));
+					}
+					if (lootOutline.getAlpha() > 0 && borderWidth > 0)
+					{
+						int ix0 = x0 + borderWidth;
+						int iz0 = z0 + borderWidth;
+						int ihSW = interpHeight(hC, hSW, borderWidth, borderWidth, halfTile);
+						int ihSE = interpHeight(hC, hSE, 0, borderWidth, halfTile);
+						int ihNW = interpHeight(hC, hNW, borderWidth, 0, halfTile);
+						parts.add(makeQuad(x0, hSW, z0, x1, hSE, z0, x1, ihSE, iz0, ix0, ihSW, iz0, lootOutline));
+						parts.add(makeQuad(x0, hNW, z1, x0, hSW, z0, ix0, ihSW, iz0, ix0, hNW, z1, lootOutline));
+						parts.add(makeQuad(x1, hSE, z0, x0, hNW, z1, ix0, hNW, z1, x1, ihSE, iz0, lootOutline));
+					}
+					if (showTrueTile && tileSpan == 1 && trueOutline.getAlpha() > 0 && borderWidth > 0)
+					{
+						int ix0 = x0 + borderWidth;
+						int ix1 = x1 - borderWidth;
+						int iz0 = z0 + borderWidth;
+						int iz1 = z1 - borderWidth;
+						int ihSE = interpHeight(hC, hSE, borderWidth, 0, halfTile);
+						int ihNE = interpHeight(hC, hNE, borderWidth, borderWidth, halfTile);
+						int ihNW = interpHeight(hC, hNW, 0, borderWidth, halfTile);
+						parts.add(makeQuad(x1, hSE, z0, x1, hNE, z1, ix1, ihNE, iz1, ix1, ihSE, iz0, trueOutline));
+						parts.add(makeQuad(x1, hNE, z1, x0, hNW, z1, ix0, ihNW, iz1, ix1, ihNE, iz1, trueOutline));
+					}
+					continue;
+				}
 
 				Color fillColor = renderAsLoot ? lootFill : trueFill;
 				Color outlineColor = renderAsLoot ? lootOutline : trueOutline;
@@ -1000,6 +2112,26 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private int getNpcSize(NPC npc)
 	{
 		NPCComposition comp = npc.getTransformedComposition();
-		return comp != null ? Math.max(1, comp.getSize()) : 1;
+		if (comp != null && comp.getSize() > 0)
+		{
+			return comp.getSize();
+		}
+
+		NpcStyleProfile profile = resolveProfileForNpc(npc);
+		if (profile != null && profile.getTileSize() != null && profile.getTileSize() > 0)
+		{
+			return profile.getTileSize();
+		}
+		Integer catalogSize = profile != null ? findCatalogTileSize(profile) : null;
+		if (catalogSize != null)
+		{
+			return catalogSize;
+		}
+		Integer bundledSize = monsterIndex.getTileSizeForId(npc.getId());
+		if (bundledSize != null)
+		{
+			return bundledSize;
+		}
+		return 1;
 	}
 }

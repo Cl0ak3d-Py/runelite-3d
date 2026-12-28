@@ -11,6 +11,83 @@ import net.runelite.client.config.Range;
 @ConfigGroup("groundnpchighlight")
 public interface GroundNpcHighlightConfig extends Config
 {
+	enum LootTileShape
+	{
+		FULL_SQUARE("Full Square"),
+		DIAGONAL_CORNER("Diagonal Corner");
+
+		private final String label;
+
+		LootTileShape(String label)
+		{
+			this.label = label;
+		}
+
+		@Override
+		public String toString()
+		{
+			return label;
+		}
+	}
+
+	enum HpDisplayMode
+	{
+		OFF("Off"),
+		EXACT_HP("Exact HP"),
+		PERCENTAGE("Percentage");
+
+		private final String label;
+
+		HpDisplayMode(String label)
+		{
+			this.label = label;
+		}
+
+		@Override
+		public String toString()
+		{
+			return label;
+		}
+	}
+
+	enum HpPlacementMode
+	{
+		IN_FRONT("In Front"),
+		OVERHEAD("Overhead");
+
+		private final String label;
+
+		HpPlacementMode(String label)
+		{
+			this.label = label;
+		}
+
+		@Override
+		public String toString()
+		{
+			return label;
+		}
+	}
+
+	enum HpTargetFilter
+	{
+		CURRENT_TARGET("Current Target Only"),
+		ALL_TAGGED("All Tagged NPCs");
+
+		private final String label;
+
+		HpTargetFilter(String label)
+		{
+			this.label = label;
+		}
+
+		@Override
+		public String toString()
+		{
+			return label;
+		}
+	}
+
 	@ConfigItem(
 		keyName = "autoTagCombat",
 		name = "Auto-Tag Combat",
@@ -51,6 +128,13 @@ public interface GroundNpcHighlightConfig extends Config
 		closedByDefault = true
 	)
 	String renderingSection = "renderingSection";
+
+	@ConfigSection(
+		name = "3D Health Display",
+		description = "3D exact HP or percentage readout settings",
+		position = 4
+	)
+	String healthDisplaySection = "healthDisplaySection";
 
 	// --- True Tile ---
 	@ConfigItem(
@@ -104,12 +188,24 @@ public interface GroundNpcHighlightConfig extends Config
 		return false;
 	}
 
+	@ConfigItem(
+		keyName = "lootTileShape",
+		name = "Loot Tile Shape",
+		description = "Shape used to render the South-West Drop / Loot Tile",
+		position = 5,
+		section = lootTileSection
+	)
+	default LootTileShape lootTileShape()
+	{
+		return LootTileShape.FULL_SQUARE;
+	}
+
 	@Alpha
 	@ConfigItem(
 		keyName = "lootTileFillColor",
 		name = "Fill Color",
 		description = "Fill color and opacity for the Drop / Loot Tile",
-		position = 5,
+		position = 6,
 		section = lootTileSection
 	)
 	default Color lootTileFillColor()
@@ -122,7 +218,7 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "lootTileOutlineColor",
 		name = "Outline Color",
 		description = "Outline color and opacity for the Drop / Loot Tile border",
-		position = 6,
+		position = 7,
 		section = lootTileSection
 	)
 	default Color lootTileOutlineColor()
@@ -135,7 +231,7 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "showAggroRing",
 		name = "Enable Aggro Ring",
 		description = "Render a terrain-conforming aggro/attack range perimeter around tagged NPCs",
-		position = 7,
+		position = 8,
 		section = aggroRingSection
 	)
 	default boolean showAggroRing()
@@ -143,12 +239,12 @@ public interface GroundNpcHighlightConfig extends Config
 		return false;
 	}
 
-	@Range(min = 1, max = 15)
+	@Range(min = 0, max = 15)
 	@ConfigItem(
 		keyName = "aggroRadius",
-		name = "Aggro Radius",
-		description = "Distance in tiles outward from the NPC's footprint (1 = melee, 4 = standard hunt, 7-10 = ranged/mage)",
-		position = 8,
+		name = "Default Aggro Radius",
+		description = "Global fallback radius in tiles (0 = hide unconfigured NPCs, show custom per-NPC rings only)",
+		position = 9,
 		section = aggroRingSection
 	)
 	default int aggroRadius()
@@ -160,8 +256,8 @@ public interface GroundNpcHighlightConfig extends Config
 	@ConfigItem(
 		keyName = "aggroRingColor",
 		name = "Ring Color",
-		description = "Color and opacity for the 3D terrain Aggro Ring",
-		position = 9,
+		description = "Global color and opacity for the 3D terrain Aggro Ring",
+		position = 10,
 		section = aggroRingSection
 	)
 	default Color aggroRingColor()
@@ -174,7 +270,7 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "aggroRingWidth",
 		name = "Ring Width",
 		description = "Thickness of the 3D Aggro Ring border in local units (128 = 1 tile)",
-		position = 10,
+		position = 11,
 		section = aggroRingSection
 	)
 	default int aggroRingWidth()
@@ -188,7 +284,7 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "outlineWidth",
 		name = "Tile Outline Width",
 		description = "Thickness of the 3D ground border in local units (128 = 1 tile)",
-		position = 11,
+		position = 12,
 		section = renderingSection
 	)
 	default int outlineWidth()
@@ -201,17 +297,133 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "heightOffset",
 		name = "Height Offset",
 		description = "Vertical lift above the ground in local units to prevent flickering (128 = 1 tile)",
-		position = 12,
+		position = 13,
 		section = renderingSection
 	)
 	default int heightOffset()
 	{
 		return 5;
 	}
-		@ConfigItem(
+
+	// --- 3D Health Display ---
+	@ConfigItem(
+		keyName = "hpDisplayMode",
+		name = "Display Mode",
+		description = "Choose Off, Exact HP, or Percentage",
+		position = 14,
+		section = healthDisplaySection
+	)
+	default HpDisplayMode hpDisplayMode()
+	{
+		return HpDisplayMode.OFF;
+	}
+
+	@ConfigItem(
+		keyName = "hpPlacementMode",
+		name = "Placement",
+		description = "Position in front of the NPC or overhead",
+		position = 15,
+		section = healthDisplaySection
+	)
+	default HpPlacementMode hpPlacementMode()
+	{
+		return HpPlacementMode.IN_FRONT;
+	}
+
+	@ConfigItem(
+		keyName = "hpTargetFilter",
+		name = "Show On",
+		description = "Show only on your active target or all tagged NPCs",
+		position = 16,
+		section = healthDisplaySection
+	)
+	default HpTargetFilter hpTargetFilter()
+	{
+		return HpTargetFilter.CURRENT_TARGET;
+	}
+
+	@Range(min = -192, max = 192)
+	@ConfigItem(
+		keyName = "hpSidewaysOffset",
+		name = "Sideways Offset",
+		description = "Left (-) or right (+) camera-relative offset in local units",
+		position = 17,
+		section = healthDisplaySection
+	)
+	default int hpSidewaysOffset()
+	{
+		return 0;
+	}
+
+	@Range(min = 0, max = 128)
+	@ConfigItem(
+		keyName = "hpForwardPadding",
+		name = "Forward Padding",
+		description = "Distance outside the NPC edge in In Front mode",
+		position = 18,
+		section = healthDisplaySection
+	)
+	default int hpForwardPadding()
+	{
+		return 24;
+	}
+
+	@Range(min = -64, max = 256)
+	@ConfigItem(
+		keyName = "hpHeightOffset",
+		name = "Height Offset",
+		description = "Vertical lift above terrain (In Front) or head (Overhead)",
+		position = 19,
+		section = healthDisplaySection
+	)
+	default int hpHeightOffset()
+	{
+		return 48;
+	}
+
+	@Range(min = 6, max = 24)
+	@ConfigItem(
+		keyName = "hpTextScale",
+		name = "Text Size",
+		description = "Character width in local units",
+		position = 20,
+		section = healthDisplaySection
+	)
+	default int hpTextScale()
+	{
+		return 12;
+	}
+
+	@Alpha
+	@ConfigItem(
+		keyName = "hpTextColor",
+		name = "Text Color",
+		description = "Foreground color of the 3D HP digits",
+		position = 21,
+		section = healthDisplaySection
+	)
+	default Color hpTextColor()
+	{
+		return Color.WHITE;
+	}
+
+	@ConfigItem(
+		keyName = "hpDarkOutline",
+		name = "Dark Outline",
+		description = "Add a dark backing outline for contrast against any background",
+		position = 22,
+		section = healthDisplaySection
+	)
+	default boolean hpDarkOutline()
+	{
+		return true;
+	}
+
+	// --- Hidden Persistence Keys ---
+	@ConfigItem(
 		keyName = "npcRanges",
 		name = "Saved NPC Ranges",
-		description = "Per-NPC custom aggro/attack range overrides",
+		description = "Legacy per-NPC custom aggro/attack range overrides",
 		hidden = true
 	)
 	default String npcRanges()
@@ -219,4 +431,47 @@ public interface GroundNpcHighlightConfig extends Config
 		return "";
 	}
 
+	@ConfigItem(
+		keyName = "ringPresetsJson",
+		name = "Ring Presets JSON",
+		description = "Serialized named ring presets",
+		hidden = true
+	)
+	default String ringPresetsJson()
+	{
+		return "";
+	}
+
+	@ConfigItem(
+		keyName = "npcProfilesJson",
+		name = "NPC Style Profiles JSON",
+		description = "Serialized per-NPC style profiles",
+		hidden = true
+	)
+	default String npcProfilesJson()
+	{
+		return "";
+	}
+
+	@ConfigItem(
+		keyName = "npcHeadersJson",
+		name = "NPC Headers JSON",
+		description = "Serialized NPC dropdown section headers",
+		hidden = true
+	)
+	default String npcHeadersJson()
+	{
+		return "";
+	}
+
+	@ConfigItem(
+		keyName = "npcCatalogStatesJson",
+		name = "NPC Catalog States JSON",
+		description = "Serialized NPC catalog header overrides and suppressions",
+		hidden = true
+	)
+	default String npcCatalogStatesJson()
+	{
+		return "";
+	}
 }

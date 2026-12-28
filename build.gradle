@@ -21,6 +21,7 @@ dependencies {
 
     testImplementation "net.runelite:client:$runeLiteVersion"
     testImplementation "net.runelite:jshell:$runeLiteVersion"
+    testImplementation 'junit:junit:4.13.2'
 }
 
 tasks.register('run', JavaExec) {
@@ -29,5 +30,6 @@ tasks.register('run', JavaExec) {
     jvmArgs = ['-ea']
 }
 tasks.named('test') {
-	failOnNoDiscoveredTests = false
+    useJUnit()
+    failOnNoDiscoveredTests = true
 }
