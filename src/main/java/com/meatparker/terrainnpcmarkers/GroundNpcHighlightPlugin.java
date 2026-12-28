@@ -5,6 +5,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 import com.google.inject.Provides;
 import com.meatparker.terrainnpcmarkers.GroundNpcHighlightConfig.HpDisplayMode;
+import com.meatparker.terrainnpcmarkers.GroundNpcHighlightConfig.HpTargetFilter;
 import com.meatparker.terrainnpcmarkers.GroundNpcHighlightConfig.LootTileShape;
 import com.meatparker.terrainnpcmarkers.NpcPresets.CatalogEntryState;
 import com.meatparker.terrainnpcmarkers.NpcStyleProfile.AttachedRing;
@@ -75,8 +76,8 @@ import net.runelite.client.util.WildcardMatcher;
 
 @PluginDescriptor(
 	name = "Terrain NPC Markers",
-	description = "Renders True Tile, Drop / Loot Tile, and 3D Aggro Range rings on the terrain underneath NPCs",
-	tags = {"highlight", "npcs", "true tile", "loot tile", "aggro", "range", "radius", "ground", "terrain", "markers", "3d"}
+	description = "Renders True Tile, Drop / Loot Tile, and 3D Aggro Range rings on the terrain underneath NPCs, 3D health readouts",
+	tags = {"highlight", "npcs", "true tile", "loot tile", "aggro", "range", "radius", "ground", "terrain", "markers", "3d", "health", "hp"}
 )
 @Slf4j
 public class GroundNpcHighlightPlugin extends Plugin
@@ -88,6 +89,20 @@ public class GroundNpcHighlightPlugin extends Plugin
 	private static final String KEY_NPC_PROFILES = "npcProfilesJson";
 	private static final String KEY_NPC_HEADERS = "npcHeadersJson";
 	private static final String KEY_NPC_CATALOG_STATES = "npcCatalogStatesJson";
+	private static final String KEY_AUTO_TAG_COMBAT = "autoTagCombat";
+	private static final String KEY_HIGHLIGHT_TRUE_TILE = "highlightTrueTile";
+	private static final String KEY_TRUE_TILE_FILL_COLOR = "trueTileFillColor";
+	private static final String KEY_TRUE_TILE_OUTLINE_COLOR = "trueTileOutlineColor";
+	private static final String KEY_HIGHLIGHT_LOOT_TILE = "highlightLootTile";
+	private static final String KEY_LOOT_TILE_SHAPE = "lootTileShape";
+	private static final String KEY_LOOT_TILE_FILL_COLOR = "lootTileFillColor";
+	private static final String KEY_LOOT_TILE_OUTLINE_COLOR = "lootTileOutlineColor";
+	private static final String KEY_SHOW_AGGRO_RING = "showAggroRing";
+	private static final String KEY_AGGRO_RADIUS = "aggroRadius";
+	private static final String KEY_AGGRO_RING_COLOR = "aggroRingColor";
+	private static final String KEY_HP_DISPLAY_MODE = "hpDisplayMode";
+	private static final String KEY_HP_TARGET_FILTER = "hpTargetFilter";
+	private static final String KEY_HP_TEXT_COLOR = "hpTextColor";
 
 	private static final String TAG = "Tag";
 	private static final String UNTAG = "Un-tag";
@@ -852,9 +867,24 @@ public class GroundNpcHighlightPlugin extends Plugin
 		return addProfileFromCatalog(entry);
 	}
 
+	public boolean isAutoTagCombatEnabled()
+	{
+		return config.autoTagCombat();
+	}
+
+	public void setAutoTagCombatEnabled(boolean enabled)
+	{
+		setConfigOption(KEY_AUTO_TAG_COMBAT, enabled);
+	}
+
 	public boolean isShowTrueTileGlobal()
 	{
 		return config.highlightTrueTile();
+	}
+
+	public void setShowTrueTileGlobal(boolean enabled)
+	{
+		setConfigOption(KEY_HIGHLIGHT_TRUE_TILE, enabled);
 	}
 
 	public boolean isShowLootTileGlobal()
@@ -862,9 +892,89 @@ public class GroundNpcHighlightPlugin extends Plugin
 		return config.highlightLootTile();
 	}
 
+	public void setShowLootTileGlobal(boolean enabled)
+	{
+		setConfigOption(KEY_HIGHLIGHT_LOOT_TILE, enabled);
+	}
+
 	public LootTileShape getGlobalLootTileShape()
 	{
 		return config.lootTileShape();
+	}
+
+	public void setGlobalLootTileShape(LootTileShape shape)
+	{
+		setConfigOption(KEY_LOOT_TILE_SHAPE, shape);
+	}
+
+	public boolean isShowAggroRingGlobal()
+	{
+		return config.showAggroRing();
+	}
+
+	public void setShowAggroRingGlobal(boolean enabled)
+	{
+		setConfigOption(KEY_SHOW_AGGRO_RING, enabled);
+	}
+
+	public int getGlobalAggroRadius()
+	{
+		return config.aggroRadius();
+	}
+
+	public void setGlobalAggroRadius(int radius)
+	{
+		setConfigOption(KEY_AGGRO_RADIUS, radius);
+	}
+
+	public Color getGlobalAggroRingColor()
+	{
+		return config.aggroRingColor();
+	}
+
+	public void setGlobalAggroRingColor(Color color)
+	{
+		setConfigOption(KEY_AGGRO_RING_COLOR, color);
+	}
+
+	public HpDisplayMode getGlobalHpDisplayMode()
+	{
+		return config.hpDisplayMode();
+	}
+
+	public void setGlobalHpDisplayMode(HpDisplayMode mode)
+	{
+		setConfigOption(KEY_HP_DISPLAY_MODE, mode);
+	}
+
+	public HpTargetFilter getGlobalHpTargetFilter()
+	{
+		return config.hpTargetFilter();
+	}
+
+	public void setGlobalHpTargetFilter(HpTargetFilter filter)
+	{
+		setConfigOption(KEY_HP_TARGET_FILTER, filter);
+	}
+
+	public Color getGlobalHpTextColor()
+	{
+		return config.hpTextColor();
+	}
+
+	public void setGlobalHpTextColor(Color color)
+	{
+		setConfigOption(KEY_HP_TEXT_COLOR, color);
+	}
+
+	public void setGlobalTrueTileFillColor(Color color)
+	{
+		setConfigOption(KEY_TRUE_TILE_FILL_COLOR, color);
+	}
+
+	public void setGlobalTrueTileOutlineColor(Color color)
+	{
+		setConfigOption(KEY_TRUE_TILE_OUTLINE_COLOR, color);
 	}
 
 	public Color getGlobalLootFillColor()
@@ -872,9 +982,19 @@ public class GroundNpcHighlightPlugin extends Plugin
 		return config.lootTileFillColor();
 	}
 
+	public void setGlobalLootFillColor(Color color)
+	{
+		setConfigOption(KEY_LOOT_TILE_FILL_COLOR, color);
+	}
+
 	public Color getGlobalLootOutlineColor()
 	{
 		return config.lootTileOutlineColor();
+	}
+
+	public void setGlobalLootOutlineColor(Color color)
+	{
+		setConfigOption(KEY_LOOT_TILE_OUTLINE_COLOR, color);
 	}
 
 	public Color getGlobalTrueOutlineColor()
@@ -885,6 +1005,11 @@ public class GroundNpcHighlightPlugin extends Plugin
 	public Color getGlobalTrueFillColor()
 	{
 		return config.trueTileFillColor();
+	}
+
+	private void setConfigOption(String key, Object value)
+	{
+		configManager.setConfiguration(CONFIG_GROUP, key, value);
 	}
 
 	public void resolvePreviewTileSize(NpcStyleProfile profile, int fallbackSize, Consumer<Integer> callback)

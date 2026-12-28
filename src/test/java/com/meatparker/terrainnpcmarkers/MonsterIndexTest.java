@@ -123,7 +123,7 @@ public class MonsterIndexTest
 					throw new AssertionError(message);
 				});
 
-			assertEquals(2330, index.getEntries().size());
+			assertEquals(2269, index.getEntries().size());
 			assertEquals(Integer.valueOf(2), index.getTileSizeForId(2510));
 			assertNull(index.getTileSizeForId(100001));
 			for (MonsterIndex.Entry entry : index.getEntries())

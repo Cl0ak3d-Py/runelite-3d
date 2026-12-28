@@ -92,47 +92,27 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "autoTagCombat",
 		name = "Auto-Tag Combat",
 		description = "Temporarily highlight attackable NPCs when you click Attack or when they aggro you (clears on death)",
-		position = 0
+		position = 0,
+		hidden = true
 	)
 	default boolean autoTagCombat()
 	{
-		return false;
+		return true;
 	}
 
 	@ConfigSection(
-		name = "True Tile",
-		description = "Settings for the NPC true tile highlight",
-		position = 0
-	)
-	String trueTileSection = "trueTileSection";
-
-	@ConfigSection(
-		name = "Drop / Loot Tile",
-		description = "Settings for the South-West loot drop tile highlight",
-		position = 1
-	)
-	String lootTileSection = "lootTileSection";
-
-	@ConfigSection(
-		name = "Aggro Ring",
-		description = "Settings for the outer aggro and attack range ring",
-		position = 2,
-		closedByDefault = true
-	)
-	String aggroRingSection = "aggroRingSection";
-
-	@ConfigSection(
 		name = "3D Terrain Rendering",
-		description = "Global border thickness and ground height offset",
-		position = 3,
+		description = "Global ring and tile outline thickness and ground height offset",
+		position = 0,
 		closedByDefault = true
 	)
 	String renderingSection = "renderingSection";
 
 	@ConfigSection(
-		name = "3D Health Display",
-		description = "3D exact HP or percentage readout settings",
-		position = 4
+		name = "3D Health Layout",
+		description = "Position, size, and outline settings for 3D health text",
+		position = 1,
+		closedByDefault = true
 	)
 	String healthDisplaySection = "healthDisplaySection";
 
@@ -142,7 +122,7 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Enable True Tile",
 		description = "Highlight the full true tile area occupied by the NPC",
 		position = 1,
-		section = trueTileSection
+		hidden = true
 	)
 	default boolean highlightTrueTile()
 	{
@@ -155,11 +135,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Fill Color",
 		description = "Fill color and opacity for the NPC True Tile",
 		position = 2,
-		section = trueTileSection
+		hidden = true
 	)
 	default Color trueTileFillColor()
 	{
-		return new Color(0, 255, 255, 90);
+		return new Color(0, 255, 255, 15);
 	}
 
 	@Alpha
@@ -168,11 +148,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Outline Color",
 		description = "Outline color and opacity for the NPC True Tile border",
 		position = 3,
-		section = trueTileSection
+		hidden = true
 	)
 	default Color trueTileOutlineColor()
 	{
-		return new Color(0, 255, 255, 220);
+		return new Color(0, 255, 255, 130);
 	}
 
 	// --- Drop / Loot Tile ---
@@ -181,11 +161,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Enable Drop / Loot Tile",
 		description = "Highlight the South-West tile where loot drops",
 		position = 4,
-		section = lootTileSection
+		hidden = true
 	)
 	default boolean highlightLootTile()
 	{
-		return false;
+		return true;
 	}
 
 	@ConfigItem(
@@ -193,11 +173,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Loot Tile Shape",
 		description = "Shape used to render the South-West Drop / Loot Tile",
 		position = 5,
-		section = lootTileSection
+		hidden = true
 	)
 	default LootTileShape lootTileShape()
 	{
-		return LootTileShape.FULL_SQUARE;
+		return LootTileShape.DIAGONAL_CORNER;
 	}
 
 	@Alpha
@@ -206,11 +186,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Fill Color",
 		description = "Fill color and opacity for the Drop / Loot Tile",
 		position = 6,
-		section = lootTileSection
+		hidden = true
 	)
 	default Color lootTileFillColor()
 	{
-		return new Color(255, 255, 0, 90);
+		return new Color(125, 255, 0, 15);
 	}
 
 	@Alpha
@@ -219,11 +199,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Outline Color",
 		description = "Outline color and opacity for the Drop / Loot Tile border",
 		position = 7,
-		section = lootTileSection
+		hidden = true
 	)
 	default Color lootTileOutlineColor()
 	{
-		return new Color(255, 255, 0, 220);
+		return new Color(0, 255, 255, 130);
 	}
 
 	// --- Aggro Ring ---
@@ -232,11 +212,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Enable Aggro Ring",
 		description = "Render a terrain-conforming aggro/attack range perimeter around tagged NPCs",
 		position = 8,
-		section = aggroRingSection
+		hidden = true
 	)
 	default boolean showAggroRing()
 	{
-		return false;
+		return true;
 	}
 
 	@Range(min = 0, max = 15)
@@ -245,11 +225,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Default Aggro Radius",
 		description = "Global fallback radius in tiles (0 = hide unconfigured NPCs, show custom per-NPC rings only)",
 		position = 9,
-		section = aggroRingSection
+		hidden = true
 	)
 	default int aggroRadius()
 	{
-		return 4;
+		return 0;
 	}
 
 	@Alpha
@@ -258,11 +238,11 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Ring Color",
 		description = "Global color and opacity for the 3D terrain Aggro Ring",
 		position = 10,
-		section = aggroRingSection
+		hidden = true
 	)
 	default Color aggroRingColor()
 	{
-		return new Color(255, 80, 80, 200);
+		return new Color(208, 44, 44, 200);
 	}
 
 	@Range(min = 1, max = 32)
@@ -270,8 +250,8 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "aggroRingWidth",
 		name = "Ring Width",
 		description = "Thickness of the 3D Aggro Ring border in local units (128 = 1 tile)",
-		position = 11,
-		section = aggroRingSection
+		position = 1,
+		section = renderingSection
 	)
 	default int aggroRingWidth()
 	{
@@ -284,12 +264,12 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "outlineWidth",
 		name = "Tile Outline Width",
 		description = "Thickness of the 3D ground border in local units (128 = 1 tile)",
-		position = 12,
+		position = 2,
 		section = renderingSection
 	)
 	default int outlineWidth()
 	{
-		return 8;
+		return 4;
 	}
 
 	@Range(min = 1, max = 16)
@@ -297,12 +277,12 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "heightOffset",
 		name = "Height Offset",
 		description = "Vertical lift above the ground in local units to prevent flickering (128 = 1 tile)",
-		position = 13,
+		position = 3,
 		section = renderingSection
 	)
 	default int heightOffset()
 	{
-		return 5;
+		return 4;
 	}
 
 	// --- 3D Health Display ---
@@ -311,23 +291,23 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Display Mode",
 		description = "Choose Off, Exact HP, or Percentage",
 		position = 14,
-		section = healthDisplaySection
+		hidden = true
 	)
 	default HpDisplayMode hpDisplayMode()
 	{
-		return HpDisplayMode.OFF;
+		return HpDisplayMode.EXACT_HP;
 	}
 
 	@ConfigItem(
 		keyName = "hpPlacementMode",
 		name = "Placement",
 		description = "Position in front of the NPC or overhead",
-		position = 15,
+		position = 1,
 		section = healthDisplaySection
 	)
 	default HpPlacementMode hpPlacementMode()
 	{
-		return HpPlacementMode.IN_FRONT;
+		return HpPlacementMode.OVERHEAD;
 	}
 
 	@ConfigItem(
@@ -335,7 +315,7 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Show On",
 		description = "Show only on your active target or all tagged NPCs",
 		position = 16,
-		section = healthDisplaySection
+		hidden = true
 	)
 	default HpTargetFilter hpTargetFilter()
 	{
@@ -347,7 +327,7 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "hpSidewaysOffset",
 		name = "Sideways Offset",
 		description = "Left (-) or right (+) camera-relative offset in local units",
-		position = 17,
+		position = 2,
 		section = healthDisplaySection
 	)
 	default int hpSidewaysOffset()
@@ -360,7 +340,7 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "hpForwardPadding",
 		name = "Forward Padding",
 		description = "Distance outside the NPC edge in In Front mode",
-		position = 18,
+		position = 3,
 		section = healthDisplaySection
 	)
 	default int hpForwardPadding()
@@ -373,12 +353,12 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "hpHeightOffset",
 		name = "Height Offset",
 		description = "Vertical lift above terrain (In Front) or head (Overhead)",
-		position = 19,
+		position = 4,
 		section = healthDisplaySection
 	)
 	default int hpHeightOffset()
 	{
-		return 48;
+		return 70;
 	}
 
 	@Range(min = 6, max = 24)
@@ -386,12 +366,12 @@ public interface GroundNpcHighlightConfig extends Config
 		keyName = "hpTextScale",
 		name = "Text Size",
 		description = "Character width in local units",
-		position = 20,
+		position = 5,
 		section = healthDisplaySection
 	)
 	default int hpTextScale()
 	{
-		return 12;
+		return 24;
 	}
 
 	@Alpha
@@ -400,18 +380,18 @@ public interface GroundNpcHighlightConfig extends Config
 		name = "Text Color",
 		description = "Foreground color of the 3D HP digits",
 		position = 21,
-		section = healthDisplaySection
+		hidden = true
 	)
 	default Color hpTextColor()
 	{
-		return Color.WHITE;
+		return new Color(98, 112, 4);
 	}
 
 	@ConfigItem(
 		keyName = "hpDarkOutline",
 		name = "Dark Outline",
 		description = "Add a dark backing outline for contrast against any background",
-		position = 22,
+		position = 6,
 		section = healthDisplaySection
 	)
 	default boolean hpDarkOutline()

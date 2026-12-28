@@ -1,5 +1,8 @@
 package com.meatparker.terrainnpcmarkers;
 
+import com.meatparker.terrainnpcmarkers.GroundNpcHighlightConfig.HpDisplayMode;
+import com.meatparker.terrainnpcmarkers.GroundNpcHighlightConfig.HpTargetFilter;
+import com.meatparker.terrainnpcmarkers.GroundNpcHighlightConfig.LootTileShape;
 import com.meatparker.terrainnpcmarkers.NpcStyleProfile.AttachedRing;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -13,6 +16,8 @@ import java.awt.GridLayout;
 import java.awt.Insets;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
@@ -30,6 +35,7 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultListCellRenderer;
+import javax.swing.DefaultListModel;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -46,6 +52,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JSlider;
 import javax.swing.JSpinner;
 import javax.swing.JTextField;
+import javax.swing.ListSelectionModel;
 import javax.swing.Scrollable;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingConstants;
@@ -205,19 +212,26 @@ public class TerrainNpcPanel extends PluginPanel
 	private final GroundNpcHighlightPlugin plugin;
 	private final ColorPickerManager colorPickerManager;
 
-	private final JTextField newNpcInput = new JTextField();
+	private final JTextField npcSearchInput = new JTextField();
 	private final JComboBox<HeaderOption> headerAssignmentCombo = new JComboBox<>();
-	private final JComboBox<SelectorEntry> npcSelectorCombo = new JComboBox<>();
+	private final DefaultListModel<SelectorEntry> npcSearchModel = new DefaultListModel<>();
+	private final JList<SelectorEntry> npcSearchList = new JList<>(npcSearchModel);
+	private final JScrollPane npcSearchScrollPane = new JScrollPane(npcSearchList);
+	private final JPopupMenu npcSearchPopup = new JPopupMenu();
 	private final JButton moveSelectedButton = new JButton("Move Selected");
 
 	private final JPanel inspectorContainer = new JPanel();
 	private final MarkerPreviewCanvas previewCanvas = new MarkerPreviewCanvas();
+	private JPanel globalDefaultsBody;
+	private JPanel npcSearchBar;
 
 	private String activeProfileId = null;
 	private int activePreviewTileSize = 1;
 	private MetadataBadge activeFootprintBadge;
 	private SelectorEntry lastSelectedSelectorEntry;
 	private boolean suppressEvents = false;
+	private boolean searchRefreshScheduled = false;
+	private int searchRefreshGeneration = 0;
 
 	public TerrainNpcPanel(GroundNpcHighlightPlugin plugin, ColorPickerManager colorPickerManager)
 	{
@@ -235,8 +249,9 @@ public class TerrainNpcPanel extends PluginPanel
 
 		addFullWidth(root, buildHeader());
 		root.add(Box.createVerticalStrut(6));
+		addFullWidth(root, buildGlobalDefaultsSection());
+		root.add(Box.createVerticalStrut(6));
 		addFullWidth(root, buildSection2Selector());
-		root.add(Box.createVerticalStrut(8));
 
 		inspectorContainer.setLayout(new BoxLayout(inspectorContainer, BoxLayout.Y_AXIS));
 		inspectorContainer.setBackground(ColorScheme.DARK_GRAY_COLOR);
@@ -263,21 +278,24 @@ public class TerrainNpcPanel extends PluginPanel
 
 	public void rebuild()
 	{
-		SwingUtilities.invokeLater(() -> {
-			suppressEvents = true;
-			try
-			{
-				refreshHeaderAssignmentCombo();
-				refreshNpcDropdown();
-				rebuildInspector();
-			}
-			finally
-			{
-				suppressEvents = false;
-			}
-			revalidate();
-			repaint();
-		});
+		SwingUtilities.invokeLater(this::rebuildOnEdt);
+	}
+
+	private void rebuildOnEdt()
+	{
+		suppressEvents = true;
+		try
+		{
+			refreshHeaderAssignmentCombo();
+			refreshNpcDropdown();
+			rebuildInspector();
+		}
+		finally
+		{
+			suppressEvents = false;
+		}
+		revalidate();
+		repaint();
 	}
 	private JPanel buildHeader()
 	{
@@ -329,6 +347,216 @@ public class TerrainNpcPanel extends PluginPanel
 		}
 	}
 
+	private JPanel buildGlobalDefaultsSection()
+	{
+		JPanel section = new JPanel();
+		section.setLayout(new BoxLayout(section, BoxLayout.Y_AXIS));
+		section.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		section.setBorder(BorderFactory.createLineBorder(ColorScheme.MEDIUM_GRAY_COLOR));
+
+		globalDefaultsBody = new JPanel();
+		globalDefaultsBody.setLayout(new BoxLayout(globalDefaultsBody, BoxLayout.Y_AXIS));
+		globalDefaultsBody.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		globalDefaultsBody.setBorder(new EmptyBorder(0, 6, 6, 6));
+
+		JPanel toggleGrid = new JPanel(new GridLayout(2, 2, 4, 2));
+		toggleGrid.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		JCheckBox autoTagToggle = createGlobalToggle(
+			"Auto-Tag",
+			plugin.isAutoTagCombatEnabled(),
+			plugin::setAutoTagCombatEnabled);
+		autoTagToggle.setToolTipText("Auto-Tag Combat");
+		toggleGrid.add(autoTagToggle);
+		toggleGrid.add(createGlobalToggle(
+			"True Tile",
+			plugin.isShowTrueTileGlobal(),
+			plugin::setShowTrueTileGlobal));
+		toggleGrid.add(createGlobalToggle(
+			"Loot Tile",
+			plugin.isShowLootTileGlobal(),
+			plugin::setShowLootTileGlobal));
+		toggleGrid.add(createGlobalToggle(
+			"Aggro Ring",
+			plugin.isShowAggroRingGlobal(),
+			plugin::setShowAggroRingGlobal));
+		addFullWidth(globalDefaultsBody, toggleGrid);
+		globalDefaultsBody.add(Box.createVerticalStrut(4));
+
+		addFullWidth(globalDefaultsBody, createGlobalSettingRow(
+			"True Fill:",
+			createColorSwatch(plugin.getGlobalTrueFillColor(), color ->
+				updateGlobalSetting(() -> plugin.setGlobalTrueTileFillColor(color)))));
+		globalDefaultsBody.add(Box.createVerticalStrut(2));
+		addFullWidth(globalDefaultsBody, createGlobalSettingRow(
+			"True Outline:",
+			createColorSwatch(plugin.getGlobalTrueOutlineColor(), color ->
+				updateGlobalSetting(() -> plugin.setGlobalTrueTileOutlineColor(color)))));
+		globalDefaultsBody.add(Box.createVerticalStrut(2));
+
+		addFullWidth(globalDefaultsBody, createGlobalSettingRow(
+			"Loot Fill:",
+			createColorSwatch(plugin.getGlobalLootFillColor(), color ->
+				updateGlobalSetting(() -> plugin.setGlobalLootFillColor(color)))));
+		globalDefaultsBody.add(Box.createVerticalStrut(2));
+		addFullWidth(globalDefaultsBody, createGlobalSettingRow(
+			"Loot Outline:",
+			createColorSwatch(plugin.getGlobalLootOutlineColor(), color ->
+				updateGlobalSetting(() -> plugin.setGlobalLootOutlineColor(color)))));
+		globalDefaultsBody.add(Box.createVerticalStrut(2));
+
+		JComboBox<LootTileShape> lootTileShape = new JComboBox<>(LootTileShape.values());
+		lootTileShape.setSelectedItem(plugin.getGlobalLootTileShape());
+		lootTileShape.setPrototypeDisplayValue(LootTileShape.DIAGONAL_CORNER);
+		lootTileShape.setFont(FontManager.getRunescapeSmallFont());
+		lootTileShape.addActionListener(e -> {
+			if (suppressEvents)
+			{
+				return;
+			}
+			LootTileShape selected = (LootTileShape) lootTileShape.getSelectedItem();
+			if (selected != null)
+			{
+				updateGlobalSetting(() -> plugin.setGlobalLootTileShape(selected));
+			}
+		});
+		addFullWidth(globalDefaultsBody, createGlobalSettingRow("Loot Shape:", lootTileShape));
+		globalDefaultsBody.add(Box.createVerticalStrut(2));
+
+		JSpinner aggroRadius = new JSpinner(new SpinnerNumberModel(plugin.getGlobalAggroRadius(), 0, 15, 1));
+		aggroRadius.setPreferredSize(new Dimension(42, 20));
+		aggroRadius.addChangeListener(e -> updateGlobalSetting(
+			() -> plugin.setGlobalAggroRadius((Integer) aggroRadius.getValue())));
+		addFullWidth(globalDefaultsBody, createGlobalSettingRow(
+			"Aggro Ring:",
+			aggroRadius,
+			createColorSwatch(plugin.getGlobalAggroRingColor(), color ->
+				updateGlobalSetting(() -> plugin.setGlobalAggroRingColor(color)))));
+		globalDefaultsBody.add(Box.createVerticalStrut(2));
+
+		JComboBox<HpDisplayMode> hpDisplayMode = new JComboBox<>(HpDisplayMode.values());
+		hpDisplayMode.setSelectedItem(plugin.getGlobalHpDisplayMode());
+		hpDisplayMode.setPrototypeDisplayValue(HpDisplayMode.PERCENTAGE);
+		hpDisplayMode.setFont(FontManager.getRunescapeSmallFont());
+		hpDisplayMode.addActionListener(e -> {
+			if (suppressEvents)
+			{
+				return;
+			}
+			HpDisplayMode selected = (HpDisplayMode) hpDisplayMode.getSelectedItem();
+			if (selected != null)
+			{
+				updateGlobalSetting(() -> plugin.setGlobalHpDisplayMode(selected));
+			}
+		});
+
+		JComboBox<HpTargetFilter> hpTargetFilter = new JComboBox<>(HpTargetFilter.values());
+		hpTargetFilter.setSelectedItem(plugin.getGlobalHpTargetFilter());
+		hpTargetFilter.setPrototypeDisplayValue(HpTargetFilter.ALL_TAGGED);
+		hpTargetFilter.setFont(FontManager.getRunescapeSmallFont());
+		hpTargetFilter.addActionListener(e -> {
+			if (suppressEvents)
+			{
+				return;
+			}
+			HpTargetFilter selected = (HpTargetFilter) hpTargetFilter.getSelectedItem();
+			if (selected != null)
+			{
+				updateGlobalSetting(() -> plugin.setGlobalHpTargetFilter(selected));
+			}
+		});
+
+		addFullWidth(globalDefaultsBody, createGlobalSettingRow(
+			"3D HP Mode:",
+			hpDisplayMode,
+			createColorSwatch(plugin.getGlobalHpTextColor(), color ->
+				updateGlobalSetting(() -> plugin.setGlobalHpTextColor(color)))));
+		globalDefaultsBody.add(Box.createVerticalStrut(2));
+		addFullWidth(globalDefaultsBody, createGlobalSettingRow("3D HP Target:", hpTargetFilter));
+
+		JButton headerButton = new JButton("\u25B8 1. Global Defaults");
+		headerButton.setFont(FontManager.getRunescapeBoldFont());
+		headerButton.setForeground(ColorScheme.BRAND_ORANGE);
+		headerButton.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		headerButton.setHorizontalAlignment(SwingConstants.LEFT);
+		headerButton.setFocusable(false);
+		headerButton.setContentAreaFilled(false);
+		headerButton.setBorder(new EmptyBorder(6, 6, 6, 6));
+		headerButton.addActionListener(e -> {
+			boolean expanded = !globalDefaultsBody.isVisible();
+			globalDefaultsBody.setVisible(expanded);
+			headerButton.setText((expanded ? "\u25BE" : "\u25B8") + " 1. Global Defaults");
+			section.revalidate();
+			section.repaint();
+			TerrainNpcPanel.this.revalidate();
+			TerrainNpcPanel.this.repaint();
+		});
+		addFullWidth(section, headerButton);
+
+		globalDefaultsBody.setVisible(false);
+		addFullWidth(section, globalDefaultsBody);
+		return section;
+	}
+
+	private JCheckBox createGlobalToggle(String label, boolean selected, Consumer<Boolean> onChange)
+	{
+		JCheckBox toggle = new JCheckBox(label, selected);
+		toggle.setFont(FontManager.getRunescapeSmallFont());
+		toggle.setForeground(Color.WHITE);
+		toggle.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		toggle.setFocusable(false);
+		toggle.addActionListener(e -> updateGlobalSetting(() -> onChange.accept(toggle.isSelected())));
+		return toggle;
+	}
+
+	private JPanel createGlobalSettingRow(String labelText, JComponent... controls)
+	{
+		JPanel row = new JPanel(new BorderLayout(4, 0));
+		row.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+
+		JLabel label = new JLabel(labelText);
+		label.setFont(FontManager.getRunescapeSmallFont());
+		label.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
+		label.setMinimumSize(new Dimension(0, label.getPreferredSize().height));
+		row.add(label, BorderLayout.CENTER);
+
+		JPanel rightControls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+		rightControls.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		for (JComponent control : controls)
+		{
+			rightControls.add(control);
+		}
+		row.add(rightControls, BorderLayout.EAST);
+		return row;
+	}
+
+	private void updateGlobalSetting(Runnable update)
+	{
+		if (suppressEvents)
+		{
+			return;
+		}
+		update.run();
+		refreshGlobalSettingsPreview();
+	}
+
+	private void refreshGlobalSettingsPreview()
+	{
+		SwingUtilities.invokeLater(() -> {
+			boolean previousSuppressEvents = suppressEvents;
+			suppressEvents = true;
+			try
+			{
+				rebuildInspector();
+			}
+			finally
+			{
+				suppressEvents = previousSuppressEvents;
+			}
+			revalidate();
+			repaint();
+		});
+	}
+
 	private JPanel buildSection2Selector()
 	{
 		JPanel box = new JPanel();
@@ -339,19 +567,19 @@ public class TerrainNpcPanel extends PluginPanel
 			new EmptyBorder(6, 6, 6, 6)
 		));
 
-		JLabel lbl = new JLabel("1. NPC Selection");
+		JLabel lbl = new JLabel("2. NPC Selection");
 		lbl.setFont(FontManager.getRunescapeBoldFont());
 		lbl.setForeground(ColorScheme.BRAND_ORANGE);
 		addFullWidth(box, lbl);
 		box.add(Box.createVerticalStrut(4));
 
-		JLabel addLabel = new JLabel("Add New NPC (ID or Name)");
-		addLabel.setFont(FontManager.getRunescapeSmallFont());
-		addLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
-		addFullWidth(box, addLabel);
+		JLabel searchLabel = new JLabel("Search / Load NPC (ID or Name)");
+		searchLabel.setFont(FontManager.getRunescapeSmallFont());
+		searchLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
+		addFullWidth(box, searchLabel);
 
-		newNpcInput.setToolTipText("Enter an NPC ID, id:1234, a name, or a *wildcard* pattern");
-		newNpcInput.getDocument().addDocumentListener(new DocumentListener()
+		npcSearchInput.setToolTipText("Enter an NPC ID, id:1234, a name, or a *wildcard* pattern");
+		npcSearchInput.getDocument().addDocumentListener(new DocumentListener()
 		{
 			@Override
 			public void insertUpdate(DocumentEvent event)
@@ -371,7 +599,128 @@ public class TerrainNpcPanel extends PluginPanel
 				refreshSearchResults();
 			}
 		});
-		addFullWidth(box, newNpcInput);
+		npcSearchInput.setFont(FontManager.getRunescapeSmallFont());
+		npcSearchInput.addActionListener(e -> activateSelectedSearchResultOrAdd());
+		npcSearchInput.addKeyListener(new KeyAdapter()
+		{
+			@Override
+			public void keyPressed(KeyEvent event)
+			{
+				if (event.getKeyCode() == KeyEvent.VK_DOWN)
+				{
+					moveSearchSelection(1);
+					event.consume();
+				}
+				else if (event.getKeyCode() == KeyEvent.VK_UP)
+				{
+					moveSearchSelection(-1);
+					event.consume();
+				}
+				else if (event.getKeyCode() == KeyEvent.VK_ESCAPE)
+				{
+					cancelPendingSearchRefresh();
+					if (npcSearchPopup.isVisible())
+					{
+						npcSearchPopup.setVisible(false);
+						event.consume();
+					}
+				}
+			}
+		});
+		npcSearchPopup.setFocusable(false);
+		npcSearchScrollPane.setFocusable(false);
+		npcSearchList.setFont(FontManager.getRunescapeSmallFont());
+		npcSearchList.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		npcSearchList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+		npcSearchList.setFocusable(false);
+		npcSearchList.setFixedCellHeight(FontManager.getRunescapeSmallFont().getSize() + 10);
+		npcSearchList.setCellRenderer(new DefaultListCellRenderer()
+		{
+			@Override
+			public Component getListCellRendererComponent(
+				JList<?> list,
+				Object value,
+				int index,
+				boolean isSelected,
+				boolean cellHasFocus)
+			{
+				JLabel label = (JLabel) super.getListCellRendererComponent(
+					list, value, index, isSelected, cellHasFocus);
+				SelectorEntry entry = value instanceof SelectorEntry ? (SelectorEntry) value : null;
+				boolean section = entry != null && entry.sectionHeader;
+				label.setToolTipText(entry != null ? entry.label : null);
+				label.setOpaque(true);
+				if (section)
+				{
+					label.setText(entry.label.toUpperCase(java.util.Locale.ROOT));
+					label.setForeground(ColorScheme.BRAND_ORANGE);
+					label.setBackground(ColorScheme.DARK_GRAY_COLOR);
+					label.setFont(FontManager.getRunescapeBoldFont());
+					label.setBorder(BorderFactory.createCompoundBorder(
+						BorderFactory.createMatteBorder(1, 0, 1, 0, ColorScheme.MEDIUM_GRAY_COLOR),
+						new EmptyBorder(3, 6, 3, 6)));
+				}
+				else
+				{
+					label.setFont(FontManager.getRunescapeSmallFont());
+					label.setBorder(new EmptyBorder(3, 6, 3, 6));
+				}
+				return label;
+			}
+		});
+		npcSearchList.addMouseListener(new MouseAdapter()
+		{
+			@Override
+			public void mouseReleased(MouseEvent event)
+			{
+				if (event.getButton() != MouseEvent.BUTTON1)
+				{
+					return;
+				}
+				int index = npcSearchList.locationToIndex(event.getPoint());
+				if (index < 0)
+				{
+					return;
+				}
+				Rectangle bounds = npcSearchList.getCellBounds(index, index);
+				if (bounds == null || !bounds.contains(event.getPoint()))
+				{
+					return;
+				}
+				SelectorEntry entry = npcSearchModel.get(index);
+				if (!entry.sectionHeader)
+				{
+					npcSearchList.setSelectedIndex(index);
+					activateNpcEntry(entry);
+				}
+			}
+		});
+		npcSearchPopup.setBorder(BorderFactory.createLineBorder(ColorScheme.MEDIUM_GRAY_COLOR));
+		npcSearchPopup.add(npcSearchScrollPane);
+		npcSearchScrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+
+		npcSearchBar = new JPanel(new BorderLayout(0, 0));
+		npcSearchBar.setBackground(ColorScheme.DARKER_GRAY_COLOR);
+		npcSearchBar.add(npcSearchInput, BorderLayout.CENTER);
+		JButton showNpcListButton = new JButton("\u25BE");
+		showNpcListButton.setFont(FontManager.getRunescapeSmallFont());
+		showNpcListButton.setFocusable(false);
+		showNpcListButton.setMargin(new Insets(1, 5, 1, 5));
+		showNpcListButton.setToolTipText("Show saved NPCs and presets");
+		showNpcListButton.addActionListener(e -> {
+			cancelPendingSearchRefresh();
+			if (npcSearchPopup.isVisible())
+			{
+				npcSearchPopup.setVisible(false);
+			}
+			else
+			{
+				refreshNpcDropdown();
+				showNpcSearchPopup();
+			}
+		});
+		npcSearchBar.add(showNpcListButton, BorderLayout.EAST);
+		addFullWidth(box, npcSearchBar);
 		box.add(Box.createVerticalStrut(4));
 
 		JLabel headerAssignmentLabel = new JLabel("Section (optional)");
@@ -416,84 +765,6 @@ public class TerrainNpcPanel extends PluginPanel
 		addFullWidth(box, sectionActions);
 		box.add(Box.createVerticalStrut(6));
 
-		JLabel loadLabel = new JLabel("Load Preset / NPC");
-		loadLabel.setFont(FontManager.getRunescapeSmallFont());
-		loadLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
-		addFullWidth(box, loadLabel);
-
-		npcSelectorCombo.setFont(FontManager.getRunescapeSmallFont());
-		npcSelectorCombo.setPrototypeDisplayValue(new SelectorEntry("General Graardor", null, null));
-		setComboBoxMaximumWidth(npcSelectorCombo);
-		npcSelectorCombo.setRenderer(new DefaultListCellRenderer()
-		{
-			@Override
-			public Component getListCellRendererComponent(
-				JList<?> list,
-				Object value,
-				int index,
-				boolean isSelected,
-				boolean cellHasFocus)
-			{
-				JLabel label = (JLabel) super.getListCellRendererComponent(
-					list, value, index, isSelected, cellHasFocus);
-				boolean section = value instanceof SelectorEntry && ((SelectorEntry) value).sectionHeader;
-				label.setEnabled(!section);
-				if (section)
-				{
-					label.setForeground(ColorScheme.BRAND_ORANGE);
-					label.setFont(FontManager.getRunescapeBoldFont());
-				}
-				else
-				{
-					label.setFont(FontManager.getRunescapeSmallFont());
-				}
-				return label;
-			}
-		});
-		npcSelectorCombo.addActionListener(e -> {
-			if (suppressEvents)
-			{
-				return;
-			}
-			SelectorEntry entry = (SelectorEntry) npcSelectorCombo.getSelectedItem();
-			if (entry == null)
-			{
-				return;
-			}
-			if (entry.sectionHeader)
-			{
-				suppressEvents = true;
-				try
-				{
-					npcSelectorCombo.setSelectedItem(lastSelectedSelectorEntry);
-				}
-				finally
-				{
-					suppressEvents = false;
-				}
-				return;
-			}
-
-			lastSelectedSelectorEntry = entry;
-			moveSelectedButton.setEnabled(true);
-			if (entry.monsterEntry != null)
-			{
-				NpcStyleProfile p = plugin.getOrCreateProfileForMonster(entry.monsterEntry, selectedHeader());
-				entry.savedProfileId = p.getId();
-				activeProfileId = p.getId();
-			}
-			else if (entry.savedProfileId != null)
-			{
-				activeProfileId = entry.savedProfileId;
-			}
-			else if (entry.catalogEntry != null)
-			{
-				NpcStyleProfile p = plugin.getOrCreateProfileForCatalog(entry.catalogEntry);
-				activeProfileId = p.getId();
-			}
-			rebuildInspector();
-		});
-		addFullWidth(box, npcSelectorCombo);
 		moveSelectedButton.setEnabled(false);
 
 		return box;
@@ -551,7 +822,7 @@ public class TerrainNpcPanel extends PluginPanel
 
 	private void addNpcFromInput()
 	{
-		String raw = newNpcInput.getText().trim();
+		String raw = npcSearchInput.getText().trim();
 		if (raw.isEmpty())
 		{
 			return;
@@ -561,7 +832,8 @@ public class TerrainNpcPanel extends PluginPanel
 		{
 			NpcStyleProfile profile = plugin.addCustomProfile(raw, selectedHeader());
 			activeProfileId = profile.getId();
-			newNpcInput.setText("");
+			setSearchInputText("");
+			npcSearchPopup.setVisible(false);
 			rebuild();
 		}
 		catch (NumberFormatException e)
@@ -570,9 +842,74 @@ public class TerrainNpcPanel extends PluginPanel
 		}
 	}
 
+	private void activateSelectedSearchResultOrAdd()
+	{
+		SelectorEntry selected = npcSearchPopup.isVisible() ? npcSearchList.getSelectedValue() : null;
+		if (selected != null && !selected.sectionHeader)
+		{
+			activateNpcEntry(selected);
+		}
+		else
+		{
+			addNpcFromInput();
+		}
+	}
+
+	private void activateNpcEntry(SelectorEntry entry)
+	{
+		if (entry == null || entry.sectionHeader)
+		{
+			return;
+		}
+
+		lastSelectedSelectorEntry = entry;
+		moveSelectedButton.setEnabled(true);
+		if (entry.monsterEntry != null)
+		{
+			NpcStyleProfile profile = plugin.getOrCreateProfileForMonster(entry.monsterEntry, selectedHeader());
+			entry.savedProfileId = profile.getId();
+			activeProfileId = profile.getId();
+		}
+		else if (entry.savedProfileId != null)
+		{
+			activeProfileId = entry.savedProfileId;
+		}
+		else if (entry.catalogEntry != null)
+		{
+			NpcStyleProfile profile = plugin.getOrCreateProfileForCatalog(entry.catalogEntry);
+			entry.savedProfileId = profile.getId();
+			activeProfileId = profile.getId();
+		}
+
+		setSearchInputText("");
+		npcSearchPopup.setVisible(false);
+		rebuildInspector();
+	}
+
+	private void setSearchInputText(String text)
+	{
+		cancelPendingSearchRefresh();
+		boolean previousSuppressEvents = suppressEvents;
+		suppressEvents = true;
+		try
+		{
+			npcSearchInput.setText(text);
+		}
+		finally
+		{
+			suppressEvents = previousSuppressEvents;
+		}
+	}
+
+	private void cancelPendingSearchRefresh()
+	{
+		searchRefreshGeneration++;
+		searchRefreshScheduled = false;
+	}
+
 	private void moveSelectedNpc()
 	{
-		SelectorEntry selected = (SelectorEntry) npcSelectorCombo.getSelectedItem();
+		SelectorEntry selected = lastSelectedSelectorEntry;
 		if (selected == null || selected.sectionHeader)
 		{
 			return;
@@ -661,14 +998,14 @@ public class TerrainNpcPanel extends PluginPanel
 
 	private void refreshNpcDropdown()
 	{
-		String query = newNpcInput.getText().trim();
+		String query = npcSearchInput.getText().trim();
 		if (!query.isEmpty())
 		{
 			refreshNpcSearchDropdown(query);
 			return;
 		}
 
-		npcSelectorCombo.removeAllItems();
+		npcSearchModel.clear();
 		Map<String, List<SelectorEntry>> groupedEntries = new LinkedHashMap<>();
 		Map<String, String> headerNames = new LinkedHashMap<>();
 		for (String header : plugin.getNpcHeaders())
@@ -715,7 +1052,7 @@ public class TerrainNpcPanel extends PluginPanel
 
 		for (SelectorEntry entry : headerlessEntries)
 		{
-			npcSelectorCombo.addItem(entry);
+			npcSearchModel.addElement(entry);
 		}
 		for (Map.Entry<String, List<SelectorEntry>> group : groupedEntries.entrySet())
 		{
@@ -723,17 +1060,17 @@ public class TerrainNpcPanel extends PluginPanel
 			{
 				continue;
 			}
-			npcSelectorCombo.addItem(new SelectorEntry(headerNames.get(group.getKey())));
+			npcSearchModel.addElement(new SelectorEntry(headerNames.get(group.getKey())));
 			for (SelectorEntry entry : group.getValue())
 			{
-				npcSelectorCombo.addItem(entry);
+				npcSearchModel.addElement(entry);
 			}
 		}
 
 		int selectedIndex = -1;
-		for (int i = 0; i < npcSelectorCombo.getItemCount(); i++)
+		for (int i = 0; i < npcSearchModel.size(); i++)
 		{
-			SelectorEntry entry = npcSelectorCombo.getItemAt(i);
+			SelectorEntry entry = npcSearchModel.get(i);
 			if (!entry.sectionHeader && activeProfileId != null
 				&& activeProfileId.equals(entry.savedProfileId))
 			{
@@ -743,9 +1080,9 @@ public class TerrainNpcPanel extends PluginPanel
 		}
 		if (selectedIndex < 0)
 		{
-			for (int i = 0; i < npcSelectorCombo.getItemCount(); i++)
+			for (int i = 0; i < npcSearchModel.size(); i++)
 			{
-				if (!npcSelectorCombo.getItemAt(i).sectionHeader)
+				if (!npcSearchModel.get(i).sectionHeader)
 				{
 					selectedIndex = i;
 					break;
@@ -754,8 +1091,8 @@ public class TerrainNpcPanel extends PluginPanel
 		}
 		if (selectedIndex >= 0)
 		{
-			npcSelectorCombo.setSelectedIndex(selectedIndex);
-			lastSelectedSelectorEntry = npcSelectorCombo.getItemAt(selectedIndex);
+			npcSearchList.setSelectedIndex(selectedIndex);
+			lastSelectedSelectorEntry = npcSearchModel.get(selectedIndex);
 			moveSelectedButton.setEnabled(true);
 			if (lastSelectedSelectorEntry.savedProfileId != null)
 			{
@@ -764,6 +1101,7 @@ public class TerrainNpcPanel extends PluginPanel
 		}
 		else
 		{
+			npcSearchList.clearSelection();
 			lastSelectedSelectorEntry = null;
 			moveSelectedButton.setEnabled(false);
 		}
@@ -771,34 +1109,97 @@ public class TerrainNpcPanel extends PluginPanel
 
 	private void refreshSearchResults()
 	{
-		if (suppressEvents)
+		if (suppressEvents || searchRefreshScheduled)
 		{
 			return;
 		}
 
-		boolean previousSuppressEvents = suppressEvents;
-		suppressEvents = true;
-		try
+		searchRefreshScheduled = true;
+		int refreshGeneration = ++searchRefreshGeneration;
+		SwingUtilities.invokeLater(() -> {
+			if (refreshGeneration != searchRefreshGeneration)
+			{
+				return;
+			}
+			searchRefreshScheduled = false;
+			boolean previousSuppressEvents = suppressEvents;
+			suppressEvents = true;
+			try
+			{
+				refreshNpcDropdown();
+				if (npcSearchInput.getText().trim().isEmpty())
+				{
+					npcSearchPopup.setVisible(false);
+				}
+				else
+				{
+					showNpcSearchPopup();
+				}
+			}
+			finally
+			{
+				suppressEvents = previousSuppressEvents;
+			}
+		});
+	}
+
+	private void showNpcSearchPopup()
+	{
+		if (!npcSearchInput.isShowing() || npcSearchModel.isEmpty())
+		{
+			return;
+		}
+
+		int rowHeight = npcSearchList.getFixedCellHeight();
+		int visibleRows = Math.min(npcSearchModel.size(), 8);
+		Dimension popupSize = new Dimension(
+			Math.max(npcSearchBar.getWidth(), 220),
+			rowHeight * visibleRows + 2);
+		npcSearchScrollPane.setPreferredSize(popupSize);
+		if (npcSearchPopup.isVisible())
+		{
+			npcSearchPopup.setPopupSize(popupSize);
+			npcSearchPopup.revalidate();
+		}
+		else
+		{
+			npcSearchPopup.show(npcSearchBar, 0, npcSearchBar.getHeight());
+		}
+	}
+
+	private void moveSearchSelection(int direction)
+	{
+		if (!npcSearchPopup.isVisible())
 		{
 			refreshNpcDropdown();
+			showNpcSearchPopup();
 		}
-		finally
+
+		int size = npcSearchModel.size();
+		int index = npcSearchList.getSelectedIndex();
+		index = index < 0 ? (direction > 0 ? 0 : size - 1) : index + direction;
+		while (index >= 0 && index < size && npcSearchModel.get(index).sectionHeader)
 		{
-			suppressEvents = previousSuppressEvents;
+			index += direction;
+		}
+		if (index >= 0 && index < size)
+		{
+			npcSearchList.setSelectedIndex(index);
+			npcSearchList.ensureIndexIsVisible(index);
 		}
 	}
 
 	private void refreshNpcSearchDropdown(String query)
 	{
-		npcSelectorCombo.removeAllItems();
+		npcSearchModel.clear();
 		MonsterIndex.SearchResults results = plugin.searchNpcIndex(query, BUNDLED_SEARCH_RESULT_LIMIT);
 		boolean addedCuratedHeader = false;
-		int selectedIndex = -1;
+		SelectorEntry activeEntry = null;
 		for (NpcPresets.CatalogEntry catalogEntry : results.getCurated())
 		{
 			if (!addedCuratedHeader)
 			{
-				npcSelectorCombo.addItem(new SelectorEntry("Curated Presets"));
+				npcSearchModel.addElement(new SelectorEntry("Curated Presets"));
 				addedCuratedHeader = true;
 			}
 			NpcStyleProfile existing = plugin.findProfileForCatalog(catalogEntry);
@@ -812,10 +1213,10 @@ public class TerrainNpcPanel extends PluginPanel
 				label,
 				catalogEntry,
 				existing != null ? existing.getId() : null);
-			npcSelectorCombo.addItem(selectorEntry);
+			npcSearchModel.addElement(selectorEntry);
 			if (existing != null && existing.getId().equals(activeProfileId))
 			{
-				selectedIndex = npcSelectorCombo.getItemCount() - 1;
+				activeEntry = selectorEntry;
 			}
 		}
 
@@ -824,7 +1225,7 @@ public class TerrainNpcPanel extends PluginPanel
 		{
 			if (!addedBundledHeader)
 			{
-				npcSelectorCombo.addItem(new SelectorEntry("Bundled Mobs"));
+				npcSearchModel.addElement(new SelectorEntry("Bundled Mobs"));
 				addedBundledHeader = true;
 			}
 			String idPreview = "ID: " + monster.getPrimaryId();
@@ -841,29 +1242,20 @@ public class TerrainNpcPanel extends PluginPanel
 				null,
 				existing != null ? existing.getId() : null,
 				monster);
-			npcSelectorCombo.addItem(selectorEntry);
+			npcSearchModel.addElement(selectorEntry);
 			if (existing != null && existing.getId().equals(activeProfileId))
 			{
-				selectedIndex = npcSelectorCombo.getItemCount() - 1;
+				activeEntry = selectorEntry;
 			}
 		}
 
-		if (npcSelectorCombo.getItemCount() == 0)
+		if (npcSearchModel.isEmpty())
 		{
-			npcSelectorCombo.addItem(new SelectorEntry("No matches"));
+			npcSearchModel.addElement(new SelectorEntry("No matches"));
 		}
-		if (selectedIndex >= 0)
-		{
-			npcSelectorCombo.setSelectedIndex(selectedIndex);
-			lastSelectedSelectorEntry = npcSelectorCombo.getItemAt(selectedIndex);
-			moveSelectedButton.setEnabled(true);
-		}
-		else
-		{
-			npcSelectorCombo.setSelectedIndex(-1);
-			lastSelectedSelectorEntry = null;
-			moveSelectedButton.setEnabled(false);
-		}
+		npcSearchList.clearSelection();
+		lastSelectedSelectorEntry = activeEntry;
+		moveSelectedButton.setEnabled(activeEntry != null);
 	}
 
 	private void addGroupedEntry(
@@ -928,7 +1320,7 @@ public class TerrainNpcPanel extends PluginPanel
 				}
 			}
 		}
-		SelectorEntry selected = (SelectorEntry) npcSelectorCombo.getSelectedItem();
+		SelectorEntry selected = lastSelectedSelectorEntry;
 		if (selected != null)
 		{
 			if (selected.savedProfileId != null)
@@ -954,11 +1346,31 @@ public class TerrainNpcPanel extends PluginPanel
 
 	private void rebuildInspector()
 	{
+		try
+		{
+			rebuildInspectorContents();
+		}
+		finally
+		{
+			inspectorContainer.revalidate();
+			inspectorContainer.repaint();
+		}
+	}
+
+	private void rebuildInspectorContents()
+	{
 		inspectorContainer.removeAll();
+		JLabel sectionHeader = new JLabel("3. NPC Overrides");
+		sectionHeader.setFont(FontManager.getRunescapeBoldFont());
+		sectionHeader.setForeground(ColorScheme.BRAND_ORANGE);
+		addFullWidth(inspectorContainer, sectionHeader);
+		inspectorContainer.add(Box.createVerticalStrut(4));
+
 		NpcStyleProfile profile = resolveActiveProfile();
 
 		if (profile == null)
 		{
+			previewCanvas.stopAnimation();
 			JLabel empty = new JLabel("Select an NPC above to inspect.");
 			empty.setFont(FontManager.getRunescapeSmallFont());
 			empty.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
@@ -986,11 +1398,11 @@ public class TerrainNpcPanel extends PluginPanel
 		enabledBox.setForeground(profile.isEnabled() ? Color.WHITE : Color.GRAY);
 		enabledBox.setBackground(ColorScheme.DARKER_GRAY_COLOR);
 		enabledBox.setFocusable(false);
-		enabledBox.addActionListener(e -> {
+		enabledBox.addActionListener(e -> SwingUtilities.invokeLater(() -> {
 			profile.setEnabled(enabledBox.isSelected());
 			plugin.savePresetsAndProfiles();
-			rebuild();
-		});
+			rebuildOnEdt();
+		}));
 		header.add(enabledBox, BorderLayout.CENTER);
 
 		JButton deleteBtn = new JButton("X");
@@ -998,11 +1410,11 @@ public class TerrainNpcPanel extends PluginPanel
 		deleteBtn.setMargin(new Insets(0, 6, 0, 6));
 		deleteBtn.setFocusable(false);
 		deleteBtn.setToolTipText("Remove saved override");
-		deleteBtn.addActionListener(e -> {
+		deleteBtn.addActionListener(e -> SwingUtilities.invokeLater(() -> {
 			plugin.deleteNpcProfile(profile.getId());
 			activeProfileId = null;
-			rebuild();
-		});
+			rebuildOnEdt();
+		}));
 		header.add(deleteBtn, BorderLayout.EAST);
 		addFullWidth(card, header);
 		updatePreviewCanvas(profile);
@@ -1292,11 +1704,11 @@ public class TerrainNpcPanel extends PluginPanel
 		removeBtn.setFont(FontManager.getRunescapeSmallFont());
 		removeBtn.setMargin(new Insets(0, 5, 0, 5));
 		removeBtn.setFocusable(false);
-		removeBtn.addActionListener(e -> {
+		removeBtn.addActionListener(e -> SwingUtilities.invokeLater(() -> {
 			profile.getRings().remove(index);
 			plugin.savePresetsAndProfiles();
-			rebuild();
-		});
+			rebuildOnEdt();
+		}));
 		right.add(removeBtn);
 
 		row.add(right, BorderLayout.EAST);
@@ -1482,9 +1894,10 @@ public class TerrainNpcPanel extends PluginPanel
 
 	private JPanel createColorSwatch(Color initialColor, Consumer<Color> onPicked)
 	{
+		Color[] selectedColor = {initialColor};
 		JPanel swatch = new JPanel();
 		swatch.setPreferredSize(new Dimension(14, 14));
-		swatch.setBackground(new Color(initialColor.getRed(), initialColor.getGreen(), initialColor.getBlue()));
+		swatch.setBackground(new Color(selectedColor[0].getRed(), selectedColor[0].getGreen(), selectedColor[0].getBlue()));
 		swatch.setBorder(BorderFactory.createLineBorder(Color.WHITE));
 		swatch.setToolTipText("Click to pick color & opacity");
 		swatch.addMouseListener(new MouseAdapter()
@@ -1494,11 +1907,16 @@ public class TerrainNpcPanel extends PluginPanel
 			{
 				RuneliteColorPicker picker = colorPickerManager.create(
 					SwingUtilities.windowForComponent(TerrainNpcPanel.this),
-					initialColor,
+					selectedColor[0],
 					"Select Color",
 					false
 				);
-				picker.setOnColorChange(onPicked);
+				picker.setOnColorChange(color -> {
+					selectedColor[0] = color;
+					swatch.setBackground(new Color(color.getRed(), color.getGreen(), color.getBlue()));
+					swatch.repaint();
+					onPicked.accept(color);
+				});
 				picker.setVisible(true);
 			}
 		});
