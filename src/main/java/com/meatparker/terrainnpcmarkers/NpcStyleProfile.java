@@ -161,6 +161,10 @@ public class NpcStyleProfile
 
 	public String getMatchBadge()
 	{
-		return npcId != null ? "ID: " + npcId : namePattern;
+		if (namePattern != null && !namePattern.isEmpty())
+		{
+			return namePattern;
+		}
+		return displayName != null && !displayName.isEmpty() ? displayName : "Preset";
 	}
 }

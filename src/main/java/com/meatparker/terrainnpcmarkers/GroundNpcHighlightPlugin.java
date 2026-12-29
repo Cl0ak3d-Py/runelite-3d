@@ -369,7 +369,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 			ringPresets.add(RingPreset.create("Ranged / Mage Attack", 10, new Color(80, 180, 255, 200)));
 		}
 
-		npcProfiles.clear();
+				npcProfiles.clear();
 		String profilesJson = configManager.getConfiguration(CONFIG_GROUP, KEY_NPC_PROFILES);
 		if (profilesJson != null && !profilesJson.isEmpty())
 		{
@@ -386,7 +386,11 @@ public class GroundNpcHighlightPlugin extends Plugin
 							log.warn("Skipping null NPC profile from saved JSON");
 							continue;
 						}
-
+						if (profile.getNpcId() != null && findCatalogEntryByIdentity(profile.getNpcId(), null) == null)
+						{
+							log.warn("Skipping saved profile with non-catalog NPC ID: {}", profile.getNpcId());
+							continue;
+						}
 						if (profile.getRings() == null)
 						{
 							profile.setRings(new ArrayList<>());
@@ -483,11 +487,10 @@ public class GroundNpcHighlightPlugin extends Plugin
 		return monsterIndex.search(query, tierTwoLimit, entry -> !isCatalogEntrySuppressed(entry));
 	}
 
-	public NpcStyleProfile getOrCreateProfileForMonster(MonsterIndex.Entry entry, String header)
+		public NpcStyleProfile getOrCreateProfileForMonster(MonsterIndex.Entry entry, String header)
 	{
-		Integer npcId = entry.getExactNpcId();
 		String namePattern = entry.getNamePatternForRule();
-		NpcStyleProfile existing = findProfileByIdentity(npcId, namePattern);
+		NpcStyleProfile existing = findProfileByIdentity(null, namePattern);
 		if (existing != null)
 		{
 			if (existing.getTileSize() == null || existing.getTileSize() < 1)
@@ -497,10 +500,7 @@ public class GroundNpcHighlightPlugin extends Plugin
 			}
 			return existing;
 		}
-
-		NpcStyleProfile profile = npcId != null
-			? NpcStyleProfile.forNpcId(npcId, entry.getName())
-			: NpcStyleProfile.forName(entry.getBaseName());
+		NpcStyleProfile profile = NpcStyleProfile.forName(entry.getBaseName());
 		profile.setTileSize(entry.getSize());
 		profile.setHeader(header);
 		npcProfiles.add(0, profile);
@@ -547,44 +547,29 @@ public class GroundNpcHighlightPlugin extends Plugin
 		return addCustomProfile(rawInput, null);
 	}
 
-	public NpcStyleProfile addCustomProfile(String rawInput, String header)
+		public NpcStyleProfile addCustomProfile(String rawInput, String header)
 	{
-		String trimmed = rawInput.trim();
+		String trimmed = rawInput == null ? "" : rawInput.trim();
 		if (trimmed.isEmpty())
 		{
-			throw new IllegalArgumentException("NPC ID or name must not be empty");
+			throw new IllegalArgumentException("NPC name or wildcard must not be empty");
 		}
-
-		Integer npcId = null;
-		String namePattern = null;
-		if (trimmed.regionMatches(true, 0, "id:", 0, 3))
+		if (trimmed.regionMatches(true, 0, "id:", 0, 3) || trimmed.matches("\\d+"))
 		{
-			npcId = Integer.parseInt(trimmed.substring(3).trim());
+			throw new IllegalArgumentException("NPC IDs are not supported; enter an NPC name or *wildcard*");
 		}
-		else if (trimmed.matches("\\d+"))
-		{
-			npcId = Integer.parseInt(trimmed);
-		}
-		else
-		{
-			namePattern = trimmed;
-		}
-
-		NpcStyleProfile existing = findProfileByIdentity(npcId, namePattern);
+		String namePattern = trimmed;
+		NpcStyleProfile existing = findProfileByIdentity(null, namePattern);
 		if (existing != null)
 		{
 			return existing;
 		}
-
-		NpcPresets.CatalogEntry catalogEntry = findCatalogEntryByIdentity(npcId, namePattern);
+		NpcPresets.CatalogEntry catalogEntry = findCatalogEntryByIdentity(null, namePattern);
 		if (catalogEntry != null && !isCatalogEntrySuppressed(catalogEntry))
 		{
 			return getOrCreateProfileForCatalog(catalogEntry);
 		}
-
-		NpcStyleProfile profile = npcId != null
-			? NpcStyleProfile.forNpcId(npcId, "NPC #" + npcId)
-			: NpcStyleProfile.forName(namePattern);
+		NpcStyleProfile profile = NpcStyleProfile.forName(namePattern);
 		profile.setHeader(header);
 		npcProfiles.add(0, profile);
 		savePresetsAndProfiles();

@@ -573,12 +573,37 @@ public class TerrainNpcPanel extends PluginPanel
 		addFullWidth(box, lbl);
 		box.add(Box.createVerticalStrut(4));
 
-		JLabel searchLabel = new JLabel("Search / Load NPC (ID or Name)");
+		JLabel searchLabel = new JLabel("Search / Load NPC (Name or *wildcard*)");
 		searchLabel.setFont(FontManager.getRunescapeSmallFont());
 		searchLabel.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
 		addFullWidth(box, searchLabel);
 
-		npcSearchInput.setToolTipText("Enter an NPC ID, id:1234, a name, or a *wildcard* pattern");
+		npcSearchInput.setToolTipText("Enter an NPC name or a *wildcard* pattern");
+		((javax.swing.text.AbstractDocument) npcSearchInput.getDocument()).setDocumentFilter(
+			new javax.swing.text.DocumentFilter()
+			{
+				@Override
+				public void insertString(FilterBypass fb, int offset, String string, javax.swing.text.AttributeSet attr)
+					throws javax.swing.text.BadLocationException
+				{
+					if (string != null)
+					{
+						String filtered = string.replaceAll("\\d", "");
+						if (!filtered.isEmpty())
+						{
+							super.insertString(fb, offset, filtered, attr);
+						}
+					}
+				}
+
+				@Override
+				public void replace(FilterBypass fb, int offset, int length, String text, javax.swing.text.AttributeSet attrs)
+					throws javax.swing.text.BadLocationException
+				{
+					String filtered = text == null ? "" : text.replaceAll("\\d", "");
+					super.replace(fb, offset, length, filtered, attrs);
+				}
+			});
 		npcSearchInput.getDocument().addDocumentListener(new DocumentListener()
 		{
 			@Override
@@ -820,14 +845,13 @@ public class TerrainNpcPanel extends PluginPanel
 		}
 	}
 
-	private void addNpcFromInput()
+		private void addNpcFromInput()
 	{
 		String raw = npcSearchInput.getText().trim();
 		if (raw.isEmpty())
 		{
 			return;
 		}
-
 		try
 		{
 			NpcStyleProfile profile = plugin.addCustomProfile(raw, selectedHeader());
@@ -836,9 +860,13 @@ public class TerrainNpcPanel extends PluginPanel
 			npcSearchPopup.setVisible(false);
 			rebuild();
 		}
-		catch (NumberFormatException e)
+		catch (IllegalArgumentException e)
 		{
-			JOptionPane.showMessageDialog(this, "Enter a valid NPC ID or name.", "Invalid NPC", JOptionPane.ERROR_MESSAGE);
+			JOptionPane.showMessageDialog(
+				this,
+				"Enter a valid NPC name or *wildcard* pattern.",
+				"Invalid NPC",
+				JOptionPane.ERROR_MESSAGE);
 		}
 	}
 
@@ -1189,7 +1217,7 @@ public class TerrainNpcPanel extends PluginPanel
 		}
 	}
 
-	private void refreshNpcSearchDropdown(String query)
+		private void refreshNpcSearchDropdown(String query)
 	{
 		npcSearchModel.clear();
 		MonsterIndex.SearchResults results = plugin.searchNpcIndex(query, BUNDLED_SEARCH_RESULT_LIMIT);
@@ -1203,11 +1231,8 @@ public class TerrainNpcPanel extends PluginPanel
 				addedCuratedHeader = true;
 			}
 			NpcStyleProfile existing = plugin.findProfileForCatalog(catalogEntry);
-			String match = catalogEntry.getNpcId() != null
-				? "ID: " + catalogEntry.getNpcId()
-				: "Match: " + catalogEntry.getNamePattern();
 			String label = catalogEntry.getDisplayName()
-				+ " \u2022 " + match
+				+ " \u2022 " + catalogEntry.getCategory()
 				+ " \u2022 Radius: " + catalogEntry.getSuggestedRadius();
 			SelectorEntry selectorEntry = new SelectorEntry(
 				label,
@@ -1225,18 +1250,14 @@ public class TerrainNpcPanel extends PluginPanel
 		{
 			if (!addedBundledHeader)
 			{
-				npcSearchModel.addElement(new SelectorEntry("Bundled Mobs"));
+				npcSearchModel.addElement(new SelectorEntry("All Combat Monsters"));
 				addedBundledHeader = true;
 			}
-			String idPreview = "ID: " + monster.getPrimaryId();
-			if (monster.getAdditionalIdCount() > 0)
-			{
-				idPreview += " +" + monster.getAdditionalIdCount() + " IDs";
-			}
-			String label = monster.getName() + " \u2022 Lvl " + monster.getLevel() + " \u2022 " + idPreview;
-			Integer npcId = monster.getExactNpcId();
+			String label = monster.getName()
+				+ " \u2022 Lvl " + monster.getLevel()
+				+ " \u2022 " + monster.getSize() + "x" + monster.getSize();
 			String namePattern = monster.getNamePatternForRule();
-			NpcStyleProfile existing = plugin.findProfileByIdentity(npcId, namePattern);
+			NpcStyleProfile existing = plugin.findProfileByIdentity(null, namePattern);
 			SelectorEntry selectorEntry = new SelectorEntry(
 				label,
 				null,
@@ -1253,6 +1274,7 @@ public class TerrainNpcPanel extends PluginPanel
 		{
 			npcSearchModel.addElement(new SelectorEntry("No matches"));
 		}
+
 		npcSearchList.clearSelection();
 		lastSelectedSelectorEntry = activeEntry;
 		moveSelectedButton.setEnabled(activeEntry != null);
@@ -1573,11 +1595,9 @@ public class TerrainNpcPanel extends PluginPanel
 		);
 	}
 
-	private static String formatFootprintBadge(int tileSize, NpcStyleProfile profile)
+		private static String formatFootprintBadge(int tileSize, NpcStyleProfile profile)
 	{
-		String name = profile.getNpcId() != null
-			? "ID " + profile.getNpcId()
-			: profile.getDisplayName();
+		String name = profile.getDisplayName();
 		if (name == null || name.isEmpty())
 		{
 			name = "NPC";
@@ -1591,10 +1611,8 @@ public class TerrainNpcPanel extends PluginPanel
 
 	private static String formatFootprintTooltip(int tileSize, NpcStyleProfile profile)
 	{
-		String name = profile.getNpcId() != null
-			? "ID " + profile.getNpcId()
-			: profile.getDisplayName();
-		return tileSize + "x" + tileSize + " \u2022 " + (name != null ? name : "NPC");
+		String name = profile.getDisplayName();
+		return tileSize + "x" + tileSize + " \u2022 " + (name != null && !name.isEmpty() ? name : "NPC");
 	}
 
 	public void stopPreviewAnimation()
